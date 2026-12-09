@@ -87,11 +87,29 @@ def export_bills_to_odf(
 # ----------------------------------------------------------------------
 # PDF report
 # ----------------------------------------------------------------------
-_PDF_FONT = "helv"
-_PDF_FONT_BOLD = "hebo"
 _PDF_MARGIN = 32.0
-_DEFAULT_COLUMN_LABELS = ("SR", "Mouza", "Consumer Name", "PSID Number", "Khata", "Amount")
-_COLUMN_WEIGHTS = (0.07, 0.19, 0.28, 0.25, 0.10, 0.11)
+
+# key, default heading, relative width weight
+PDF_COLUMNS: tuple[tuple[str, str, float], ...] = (
+    ("sr", "SR", 0.05),
+    ("mouza", "Mouza", 0.15),
+    ("name", "Consumer Name", 0.19),
+    ("father", "Father Name", 0.19),
+    ("psid", "PSID Number", 0.17),
+    ("khata", "Khata", 0.07),
+    ("amount", "Within Due", 0.09),
+    ("late", "After Due", 0.09),
+    ("area", "Area", 0.10),
+    ("year", "Year", 0.05),
+    ("season", "Season", 0.06),
+    ("status", "Status", 0.07),
+)
+PDF_COLUMN_LABELS: dict[str, str] = {key: label for key, label, _ in PDF_COLUMNS}
+PDF_COLUMN_WEIGHTS: dict[str, float] = {key: weight for key, _, weight in PDF_COLUMNS}
+_DEFAULT_COLUMN_KEYS: tuple[str, ...] = ("sr", "mouza", "name", "father", "psid", "khata", "amount")
+_DEFAULT_COLUMN_LABELS: tuple[str, ...] = tuple(PDF_COLUMN_LABELS[k] for k in _DEFAULT_COLUMN_KEYS)
+
+PDF_FONT_FAMILIES = ("Helvetica", "Times New Roman", "Courier New")
 
 
 @dataclass(slots=True)
@@ -101,27 +119,49 @@ class PdfExportOptions:
     title: str = "Abiana Remission Bills"
     summary_lines: tuple[str, ...] = ()
     show_summary: bool = True
+    column_keys: tuple[str, ...] = _DEFAULT_COLUMN_KEYS
     column_labels: tuple[str, ...] = _DEFAULT_COLUMN_LABELS
     show_totals: bool = True
     total_label: str = "Total"
     footer_note: str = ""
     show_page_numbers: bool = True
     landscape: bool = False
-    font_size: float = 8.0
+    heading_font: str = "Helvetica"
+    body_font: str = "Helvetica"
+    heading_font_size: float = 14.0
+    body_font_size: float = 8.0
 
 
 def _pdf_safe(text: object) -> str:
-    """Helvetica only supports Latin text; replace unsupported glyphs."""
+    """The built-in PDF fonts only support Latin text; replace other glyphs."""
     return str(text or "").encode("latin-1", "replace").decode("latin-1")
 
 
-def _fit(text: object, width: float, size: float) -> str:
+def _font_pair(family: str) -> tuple[str, str]:
+    mapping = {
+        "Helvetica": ("helv", "hebo"),
+        "Times New Roman": ("tiro", "tibo"),
+        "Courier New": ("cour", "cobo"),
+    }
+    return mapping.get(family, mapping["Helvetica"])
+
+
+def _fit(text: object, width: float, size: float, fontname: str) -> str:
     value = _pdf_safe(text)
-    if pymupdf.get_text_length(value, fontname=_PDF_FONT, fontsize=size) <= width:
+    if pymupdf.get_text_length(value, fontname=fontname, fontsize=size) <= width:
         return value
-    while value and pymupdf.get_text_length(value + "...", fontname=_PDF_FONT, fontsize=size) > width:
+    while value and pymupdf.get_text_length(value + "...", fontname=fontname, fontsize=size) > width:
         value = value[:-1]
     return value + "..."
+
+
+def _cell_value(key: str, index: int, bill: Bill) -> str:
+    if key == "sr":
+        return str(index)
+    value = getattr(bill, key, "")
+    if key in ("amount", "late"):
+        return f"{to_float(value):,.0f}"
+    return str(value or "")
 
 
 def export_bills_to_pdf(
@@ -140,31 +180,46 @@ def export_bills_to_pdf(
     page_w, page_h = (842.0, 595.0) if opts.landscape else (595.0, 842.0)
     margin = _PDF_MARGIN
     usable = page_w - (2 * margin)
-    widths = [usable * weight for weight in _COLUMN_WEIGHTS]
 
-    labels = list(opts.column_labels or _DEFAULT_COLUMN_LABELS)[:6]
-    while len(labels) < 6:
-        labels.append(_DEFAULT_COLUMN_LABELS[len(labels)])
+    column_keys = [key for key in (opts.column_keys or _DEFAULT_COLUMN_KEYS) if key in PDF_COLUMN_WEIGHTS]
+    if not column_keys:
+        column_keys = list(_DEFAULT_COLUMN_KEYS)
+    labels: list[str] = []
+    for index, key in enumerate(column_keys):
+        custom = opts.column_labels[index] if index < len(opts.column_labels) else ""
+        labels.append(str(custom).strip() or PDF_COLUMN_LABELS[key])
+    raw_weights = [PDF_COLUMN_WEIGHTS[key] for key in column_keys]
+    weight_total = sum(raw_weights) or 1.0
+    widths = [usable * weight / weight_total for weight in raw_weights]
 
-    font_size = min(12.0, max(6.0, float(opts.font_size or 8.0)))
-    row_h = max(12.0, font_size * 1.9)
-    title_size = 16.0 if opts.landscape else 14.0
-    summary_size = font_size + 1
-    total_size = font_size + 2
+    body_font, body_bold = _font_pair(opts.body_font)
+    heading_font, heading_bold = _font_pair(opts.heading_font)
+    body_size = min(14.0, max(5.0, float(opts.body_font_size or 8.0)))
+    heading_size = min(30.0, max(8.0, float(opts.heading_font_size or 14.0)))
+    row_h = max(12.0, body_size * 1.9)
+    summary_size = body_size + 0.5
+    header_size = body_size + 1
+    total_size = body_size + 2
+    page_size = max(6.0, body_size - 1)
 
     document = pymupdf.open()
 
     def new_page(first: bool) -> tuple[pymupdf.Page, float]:
         page = document.new_page(width=page_w, height=page_h)
-        y = margin + title_size
-        page.insert_text((margin, y), _pdf_safe(opts.title or "Abiana Bills"), fontsize=title_size, fontname=_PDF_FONT_BOLD)
-        y += title_size + 6
+        y = margin + heading_size
+        page.insert_text(
+            (margin, y),
+            _fit(opts.title or "Abiana Bills", usable, heading_size, heading_bold),
+            fontsize=heading_size,
+            fontname=heading_bold,
+        )
+        y += heading_size + 6
 
         if first and opts.show_summary:
             for line in opts.summary_lines:
                 if not str(line).strip():
                     continue
-                page.insert_text((margin, y), _pdf_safe(line), fontsize=summary_size, fontname=_PDF_FONT)
+                page.insert_text((margin, y), _pdf_safe(line), fontsize=summary_size, fontname=body_font)
                 y += summary_size + 4
             y += 2
 
@@ -174,7 +229,12 @@ def export_bills_to_pdf(
 
         x = margin
         for label, width in zip(labels, widths):
-            page.insert_text((x, y), _fit(label, width - 4, font_size + 1), fontsize=font_size + 1, fontname=_PDF_FONT_BOLD)
+            page.insert_text(
+                (x, y),
+                _fit(label, width - 4, header_size, body_bold),
+                fontsize=header_size,
+                fontname=body_bold,
+            )
             x += width
         y += 5
         page.draw_line(pymupdf.Point(margin, y), pymupdf.Point(page_w - margin, y))
@@ -186,17 +246,15 @@ def export_bills_to_pdf(
         if y > page_h - margin - row_h:
             page, y = new_page(False)
 
-        values = [
-            str(index),
-            bill.mouza or "",
-            bill.name or "",
-            bill.psid or "",
-            bill.khata or "",
-            f"{to_float(bill.amount):,.0f}",
-        ]
         x = margin
-        for width, value in zip(widths, values):
-            page.insert_text((x, y), _fit(value, width - 4, font_size), fontsize=font_size, fontname=_PDF_FONT)
+        for key, width in zip(column_keys, widths):
+            value = _cell_value(key, index, bill)
+            page.insert_text(
+                (x, y),
+                _fit(value, width - 4, body_size, body_font),
+                fontsize=body_size,
+                fontname=body_font,
+            )
             x += width
         page.draw_line(pymupdf.Point(margin, y + 3), pymupdf.Point(page_w - margin, y + 3))
         y += row_h
@@ -213,34 +271,34 @@ def export_bills_to_pdf(
             (margin, y),
             _pdf_safe(f"{total_label}: {len(bill_list):,} bills"),
             fontsize=total_size,
-            fontname=_PDF_FONT_BOLD,
+            fontname=body_bold,
         )
         amount_text = f"{total_amount:,.0f}"
-        amount_width = pymupdf.get_text_length(amount_text, fontname=_PDF_FONT_BOLD, fontsize=total_size)
+        amount_width = pymupdf.get_text_length(amount_text, fontname=body_bold, fontsize=total_size)
         page.insert_text(
             (page_w - margin - amount_width, y),
             amount_text,
             fontsize=total_size,
-            fontname=_PDF_FONT_BOLD,
+            fontname=body_bold,
         )
 
     if opts.footer_note:
         page.insert_text(
             (margin, page_h - margin - 6),
             _pdf_safe(opts.footer_note),
-            fontsize=font_size,
-            fontname=_PDF_FONT,
+            fontsize=body_size,
+            fontname=body_font,
         )
 
     if opts.show_page_numbers:
         for page_index, pdf_page in enumerate(document, start=1):
             text = f"Page {page_index}/{document.page_count}"
-            text_width = pymupdf.get_text_length(text, fontname=_PDF_FONT, fontsize=7)
+            text_width = pymupdf.get_text_length(text, fontname=body_font, fontsize=page_size)
             pdf_page.insert_text(
                 (page_w - margin - text_width, page_h - 18),
                 text,
-                fontsize=7,
-                fontname=_PDF_FONT,
+                fontsize=page_size,
+                fontname=body_font,
             )
 
     document.save(str(path))

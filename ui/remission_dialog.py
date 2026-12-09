@@ -499,7 +499,6 @@ class RemissionDialog(wx.Dialog):
             self,
             title="Abiana Remission Bills",
             summary_lines=self._summary_lines(self.result),
-            column_labels=("SR", "Mouza", "Consumer Name", "PSID Number", "Khata", "Amount"),
         )
         try:
             if options_dialog.ShowModal() != wx.ID_OK:

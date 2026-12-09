@@ -3,7 +3,7 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
-Current version: **1.2.0**
+Current version: **1.3.0**
 
 ## Features
 
@@ -26,8 +26,11 @@ Current version: **1.2.0**
   limits (max bills, bills %, max amount, amount %) can be configured when
   working across all Mouzas. Criteria/results can be saved and loaded again.
   Results can be exported to Excel, ODF or PDF.
-- **Customisable PDF report**: edit the title, details block, table column
-  headings, totals label and footer, choose portrait/landscape and font size.
+- **Customisable PDF report**: choose which columns to print (Mouza, Consumer
+  Name, Father Name, PSID, Khata, Within Due, After Due, Area, Year, Season,
+  Status), edit every column heading, the title, details block, totals label
+  and footer, and set separate font family/size for the heading and the body.
+  Portrait or landscape.
 - **Recovery Calculator**: filter saved bills by Mouza / year / crop season /
   minimum amount, mark bills as collected (PAID) or pending (UNPAID), see
   recovered and pending amounts, save the calculation in SQLite and export it

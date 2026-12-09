@@ -46,6 +46,8 @@ def test_pdf_export(tmp_path: Path) -> None:
     assert "Abiana Remission Bills" in text
     assert "Ali" in text
     assert "Mouza" in text
+    assert "Father Name" in text
+    assert "Karim" in text
 
 
 def test_pdf_export_custom_options(tmp_path: Path) -> None:
@@ -53,12 +55,16 @@ def test_pdf_export_custom_options(tmp_path: Path) -> None:
     options = PdfExportOptions(
         title="My Custom Report",
         summary_lines=("Custom detail line",),
+        column_keys=("sr", "mouza", "name", "psid", "khata", "amount"),
         column_labels=("No", "Village", "Owner", "Payment ID", "Account", "Rupees"),
         show_totals=False,
         footer_note="Prepared by test",
         show_page_numbers=False,
         landscape=True,
-        font_size=10,
+        heading_font="Times New Roman",
+        body_font="Courier New",
+        heading_font_size=18,
+        body_font_size=10,
     )
     export_bills_to_pdf(_bills(), output, options=options)
 

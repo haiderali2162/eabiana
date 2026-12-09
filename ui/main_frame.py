@@ -1,0 +1,627 @@
+"""Main wxPython window for the offline Abiana extractor."""
+
+from __future__ import annotations
+
+import re
+import threading
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+
+import wx
+import wx.dataview as dv
+
+from core.excel_export import export_bills_to_excel
+from core.models import Bill, utc_now_iso
+from core.paths import exports_dir
+from core.pdf_extractor import PdfExtractionService
+from core.storage import BillRepository
+from ui.bill_dialog import BillDialog
+from ui.mouza_dialog import MouzaDialog
+
+
+_COLUMN_FIELDS = ["__sr__", "mouza", "name", "father", "psid", "khata", "amount", "late", "area"]
+
+
+def _to_float(value: object) -> float:
+    try:
+        return float(str(value or "0").replace(",", "").strip() or 0)
+    except ValueError:
+        return 0.0
+
+
+def _area_to_marlas(value: str) -> float:
+    text = str(value or "")
+    total = 0.0
+    for pattern, factor in (
+        (r"([\d.]+)\s*Acre", 160.0),
+        (r"([\d.]+)\s*Kanal", 20.0),
+        (r"([\d.]+)\s*Marla", 1.0),
+        (r"([\d.]+)\s*Sarsai", 1.0 / 9.0),
+    ):
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match:
+            total += float(match.group(1)) * factor
+    return total
+
+
+class MainFrame(wx.Frame):
+    def __init__(self, repository: BillRepository | None = None):
+        super().__init__(None, title="Abiana Pro - Offline PDF Extractor", size=(1320, 820))
+        self.SetMinSize((1080, 660))
+
+        self.repo = repository or BillRepository()
+        self.bills: list[Bill] = self.repo.load_all()
+        self.view_bills: list[Bill] = []
+        self._mouza_values: list[str | None] = [None]
+        self._selected_mouza: str | None = None
+        self._sort_field: str | None = None
+        self._sort_asc = True
+        self._processing = False
+        self._cancel = threading.Event()
+        self._closed = False
+        self._last_pdf_dir = str(Path.home())
+
+        self._build_ui()
+        self._bind_events()
+        self._refresh_all()
+        self.Centre()
+
+    # ------------------------------------------------------------------
+    # UI construction
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        self._build_menu()
+
+        panel = wx.Panel(self)
+        root = wx.BoxSizer(wx.VERTICAL)
+
+        toolbar = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_open = wx.Button(panel, label="📂 Open PDFs")
+        self.btn_export = wx.Button(panel, label="📥 Export Excel")
+        self.btn_clear = wx.Button(panel, label="🗑 Clear All")
+        toolbar.Add(self.btn_open, 0, wx.RIGHT, 6)
+        toolbar.Add(self.btn_export, 0, wx.RIGHT, 6)
+        toolbar.Add(self.btn_clear, 0, wx.RIGHT, 18)
+
+        toolbar.Add(wx.StaticText(panel, label="Search:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.search_ctrl = wx.TextCtrl(panel, style=wx.TE_PROCESS_ENTER)
+        self.search_ctrl.SetMinSize((230, -1))
+        toolbar.Add(self.search_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
+
+        toolbar.Add(wx.StaticText(panel, label="Mouza:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.mouza_choice = wx.Choice(panel)
+        self.mouza_choice.SetMinSize((240, -1))
+        toolbar.Add(self.mouza_choice, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.btn_delete_mouza = wx.Button(panel, label="Delete Mouza")
+        toolbar.Add(self.btn_delete_mouza, 0, wx.ALIGN_CENTER_VERTICAL)
+        root.Add(toolbar, 0, wx.EXPAND | wx.ALL, 8)
+
+        stats_box = wx.StaticBox(panel, label="Live Dashboard")
+        stats = wx.StaticBoxSizer(stats_box, wx.HORIZONTAL)
+        self.stat_total = self._add_stat(stats, stats_box, "Total Bills", "0")
+        self.stat_dupes = self._add_stat(stats, stats_box, "Duplicate PSIDs", "0")
+        self.stat_amount = self._add_stat(stats, stats_box, "Total Collection (Within Due)", "PKR 0")
+        root.Add(stats, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        self.table = dv.DataViewListCtrl(
+            panel,
+            style=dv.DV_ROW_LINES | dv.DV_VERT_RULES | dv.DV_MULTIPLE,
+        )
+        self.table.AppendTextColumn("SR", width=50)
+        for label, width in (
+            ("Mouza Name", 150),
+            ("Consumer Name", 190),
+            ("Father Name", 190),
+            ("PSID Number", 170),
+            ("Khata No", 90),
+            ("Within Due", 110),
+            ("After Due", 110),
+            ("Area", 120),
+        ):
+            self.table.AppendTextColumn(label, width=width, mode=dv.DATAVIEW_CELL_EDITABLE)
+        root.Add(self.table, 1, wx.EXPAND | wx.ALL, 8)
+
+        actions = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_view = wx.Button(panel, label="📄 View / Print Bill")
+        self.btn_delete = wx.Button(panel, label="❌ Delete Selected")
+        self.btn_dedupe = wx.Button(panel, label="Remove Duplicate PSIDs")
+        actions.Add(self.btn_view, 0, wx.RIGHT, 6)
+        actions.Add(self.btn_delete, 0, wx.RIGHT, 6)
+        actions.Add(self.btn_dedupe, 0, wx.RIGHT, 6)
+        actions.AddStretchSpacer()
+        self.count_label = wx.StaticText(panel, label="Showing 0 of 0 bills")
+        actions.Add(self.count_label, 0, wx.ALIGN_CENTER_VERTICAL)
+        root.Add(actions, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        bottom = wx.BoxSizer(wx.HORIZONTAL)
+        self.status_text = wx.StaticText(panel, label="Ready")
+        bottom.Add(self.status_text, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
+        self.gauge = wx.Gauge(panel, range=100)
+        self.gauge.Hide()
+        bottom.Add(self.gauge, 1, wx.ALIGN_CENTER_VERTICAL)
+        root.Add(bottom, 0, wx.EXPAND | wx.ALL, 8)
+
+        panel.SetSizer(root)
+
+    def _build_menu(self) -> None:
+        file_menu = wx.Menu()
+        self.menu_open = file_menu.Append(wx.ID_OPEN, "&Open PDFs...\tCtrl+O")
+        self.menu_export = file_menu.Append(wx.ID_SAVEAS, "&Export Excel...\tCtrl+E")
+        file_menu.AppendSeparator()
+        menu_exit = file_menu.Append(wx.ID_EXIT, "E&xit")
+
+        edit_menu = wx.Menu()
+        self.menu_delete = edit_menu.Append(wx.ID_DELETE, "&Delete Selected\tDel")
+        self.menu_clear = edit_menu.Append(wx.ID_CLEAR, "Clear &All")
+
+        help_menu = wx.Menu()
+        self.menu_about = help_menu.Append(wx.ID_ABOUT, "&About")
+
+        menu_bar = wx.MenuBar()
+        menu_bar.Append(file_menu, "&File")
+        menu_bar.Append(edit_menu, "&Edit")
+        menu_bar.Append(help_menu, "&Help")
+        self.SetMenuBar(menu_bar)
+
+    def _add_stat(self, sizer: wx.Sizer, parent: wx.Window, title: str, initial: str) -> wx.StaticText:
+        box = wx.BoxSizer(wx.VERTICAL)
+        title_lbl = wx.StaticText(parent, label=title)
+        value_lbl = wx.StaticText(parent, label=initial)
+        font = value_lbl.GetFont()
+        font.MakeBold()
+        font.SetPointSize(font.GetPointSize() + 4)
+        value_lbl.SetFont(font)
+        box.Add(title_lbl, 0)
+        box.Add(value_lbl, 0, wx.TOP, 2)
+        sizer.Add(box, 0, wx.ALL, 14)
+        return value_lbl
+
+    # ------------------------------------------------------------------
+    # Events
+    # ------------------------------------------------------------------
+    def _bind_events(self) -> None:
+        self.Bind(wx.EVT_MENU, self._on_open, self.menu_open)
+        self.Bind(wx.EVT_MENU, self._on_export, self.menu_export)
+        self.Bind(wx.EVT_MENU, lambda e: self.Close(), id=wx.ID_EXIT)
+        self.Bind(wx.EVT_MENU, self._on_delete_selected, self.menu_delete)
+        self.Bind(wx.EVT_MENU, self._on_clear_all, self.menu_clear)
+        self.Bind(wx.EVT_MENU, self._on_about, self.menu_about)
+
+        self.btn_open.Bind(wx.EVT_BUTTON, self._on_open)
+        self.btn_export.Bind(wx.EVT_BUTTON, self._on_export)
+        self.btn_clear.Bind(wx.EVT_BUTTON, self._on_clear_all)
+        self.btn_delete_mouza.Bind(wx.EVT_BUTTON, self._on_delete_mouza)
+        self.btn_view.Bind(wx.EVT_BUTTON, self._on_view_bill)
+        self.btn_delete.Bind(wx.EVT_BUTTON, self._on_delete_selected)
+        self.btn_dedupe.Bind(wx.EVT_BUTTON, self._on_remove_duplicates)
+
+        self.search_ctrl.Bind(wx.EVT_TEXT, lambda e: self._apply_filters())
+        self.mouza_choice.Bind(wx.EVT_CHOICE, self._on_mouza_changed)
+        self.table.Bind(dv.EVT_DATAVIEW_ITEM_VALUE_CHANGED, self._on_value_changed)
+        self.table.Bind(dv.EVT_DATAVIEW_COLUMN_HEADER_CLICK, self._on_header_click)
+        self.table.Bind(dv.EVT_DATAVIEW_ITEM_CONTEXT_MENU, self._on_context_menu)
+
+        self.Bind(wx.EVT_CLOSE, self._on_close)
+
+    # ------------------------------------------------------------------
+    # Refresh / filtering
+    # ------------------------------------------------------------------
+    def _refresh_all(self) -> None:
+        self._refresh_mouza_choices()
+        self._apply_filters()
+
+    def _refresh_mouza_choices(self) -> None:
+        counts = Counter(b.mouza for b in self.bills if b.mouza)
+        mouzas = sorted(counts, key=str.lower)
+        self._mouza_values = [None] + mouzas
+        if self._selected_mouza not in mouzas:
+            self._selected_mouza = None
+
+        labels = [f"All Mouzas ({len(self.bills):,})"]
+        labels.extend(f"{m} ({counts[m]:,})" for m in mouzas)
+        self.mouza_choice.Set(labels)
+        self.mouza_choice.SetSelection(self._mouza_values.index(self._selected_mouza))
+
+    def _on_mouza_changed(self, event: wx.CommandEvent) -> None:
+        index = self.mouza_choice.GetSelection()
+        self._selected_mouza = self._mouza_values[index] if 0 <= index < len(self._mouza_values) else None
+        self._apply_filters()
+
+    def _apply_filters(self) -> None:
+        term = self.search_ctrl.GetValue().strip().lower()
+        items = list(self.bills)
+
+        if self._selected_mouza is not None:
+            items = [b for b in items if b.mouza == self._selected_mouza]
+
+        if term:
+            def matches(bill: Bill) -> bool:
+                haystack = (
+                    bill.mouza, bill.name, bill.father, bill.psid,
+                    bill.khata, bill.area, bill.amount, bill.late,
+                )
+                return any(term in str(value or "").lower() for value in haystack)
+
+            items = [b for b in items if matches(b)]
+
+        if self._sort_field:
+            items.sort(key=self._sort_key, reverse=not self._sort_asc)
+        else:
+            items.sort(key=lambda b: (b.mouza.lower(), b.name.lower(), b.id))
+
+        self.view_bills = items
+        self._populate_table()
+        self._update_stats()
+
+    def _sort_key(self, bill: Bill):
+        field = self._sort_field or ""
+        if field in ("amount", "late", "khata"):
+            return _to_float(getattr(bill, field))
+        if field == "area":
+            return _area_to_marlas(bill.area)
+        return str(getattr(bill, field, "") or "").lower()
+
+    def _populate_table(self) -> None:
+        self.table.Freeze()
+        try:
+            self.table.DeleteAllItems()
+            for index, bill in enumerate(self.view_bills, start=1):
+                self.table.AppendItem([
+                    str(index),
+                    bill.mouza or "",
+                    bill.name or "",
+                    bill.father or "",
+                    bill.psid or "",
+                    bill.khata or "",
+                    bill.amount or "0",
+                    bill.late or "0",
+                    bill.area or "",
+                ])
+        finally:
+            self.table.Thaw()
+
+    def _update_stats(self) -> None:
+        total = len(self.view_bills)
+        amount = sum(_to_float(b.amount) for b in self.view_bills)
+        seen: set[str] = set()
+        duplicates = 0
+        for bill in self.view_bills:
+            key = bill.duplicated_psid_key()
+            if not key:
+                continue
+            if key in seen:
+                duplicates += 1
+            else:
+                seen.add(key)
+
+        self.stat_total.SetLabel(f"{total:,}")
+        self.stat_dupes.SetLabel(f"{duplicates:,}")
+        self.stat_amount.SetLabel(f"PKR {amount:,.0f}")
+        self.count_label.SetLabel(f"Showing {total:,} of {len(self.bills):,} bills")
+
+    # ------------------------------------------------------------------
+    # Table editing / sorting / context menu
+    # ------------------------------------------------------------------
+    def _on_value_changed(self, event: dv.DataViewEvent) -> None:
+        item = event.GetItem()
+        if not item.IsOk():
+            return
+        row = self.table.ItemToRow(item)
+        column = event.GetColumn()
+        if row == wx.NOT_FOUND or not (0 <= column < len(_COLUMN_FIELDS)):
+            return
+        field = _COLUMN_FIELDS[column]
+        if field == "__sr__" or row >= len(self.view_bills):
+            return
+
+        bill = self.view_bills[row]
+        value = self.table.GetTextValue(row, column)
+        setattr(bill, field, value)
+        bill.updated_at = utc_now_iso()
+        self.repo.update_field(bill.id, field, value)
+
+        if field == "mouza":
+            wx.CallAfter(self._refresh_all)
+        else:
+            wx.CallAfter(self._update_stats)
+
+    def _on_header_click(self, event: dv.DataViewEvent) -> None:
+        column = event.GetColumn()
+        if not (0 <= column < len(_COLUMN_FIELDS)):
+            return
+        field = _COLUMN_FIELDS[column]
+        if field == "__sr__":
+            return
+        if self._sort_field == field:
+            self._sort_asc = not self._sort_asc
+        else:
+            self._sort_field = field
+            self._sort_asc = True
+        self._apply_filters()
+
+    def _on_context_menu(self, event: dv.DataViewEvent) -> None:
+        menu = wx.Menu()
+        item_view = menu.Append(wx.ID_ANY, "View / Print Bill")
+        item_delete = menu.Append(wx.ID_ANY, "Delete Selected")
+        menu.Bind(wx.EVT_MENU, self._on_view_bill, item_view)
+        menu.Bind(wx.EVT_MENU, self._on_delete_selected, item_delete)
+        self.table.PopupMenu(menu, event.GetPosition())
+        menu.Destroy()
+
+    # ------------------------------------------------------------------
+    # Open PDFs / extraction
+    # ------------------------------------------------------------------
+    def _on_open(self, event: wx.CommandEvent) -> None:
+        if self._processing:
+            return
+        style = wx.FD_OPEN | wx.FD_MULTIPLE | wx.FD_FILE_MUST_EXIST
+        with wx.FileDialog(
+            self,
+            "Select Abiana PDF file(s)",
+            defaultDir=self._last_pdf_dir,
+            wildcard="PDF files (*.pdf)|*.pdf",
+            style=style,
+        ) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            paths = dialog.GetPaths()
+            if paths:
+                self._last_pdf_dir = str(Path(paths[0]).parent)
+
+        if not paths:
+            return
+
+        mouza_dialog = MouzaDialog(self, paths)
+        try:
+            if mouza_dialog.ShowModal() != wx.ID_OK:
+                return
+            mouza_values = mouza_dialog.get_values()
+        finally:
+            mouza_dialog.Destroy()
+
+        self._start_extraction([(path, mouza_values[path]) for path in paths])
+
+    def _start_extraction(self, items: list[tuple[str, str]]) -> None:
+        if self._processing or not items:
+            return
+        self._processing = True
+        self._cancel.clear()
+        self._set_processing_ui(True)
+        self.gauge.SetValue(0)
+        self.status_text.SetLabel(f"Extracting {len(items)} PDF file(s)...")
+        worker = threading.Thread(target=self._extraction_worker, args=(items,), daemon=True)
+        worker.start()
+
+    def _extraction_worker(self, items: list[tuple[str, str]]) -> None:
+        service = PdfExtractionService()
+        collected: list[Bill] = []
+        errors: list[str] = []
+        try:
+            for file_index, (path, mouza) in enumerate(items):
+                if self._cancel.is_set():
+                    break
+                file_name = Path(path).name
+
+                def progress(page: int, total: int, fi: int = file_index, fn: str = file_name) -> None:
+                    wx.CallAfter(self._on_progress, fi, len(items), fn, page, total)
+
+                try:
+                    collected.extend(service.process_pdf(path, mouza, progress))
+                except Exception as exc:  # keep processing the remaining PDFs
+                    errors.append(f"{file_name}: {exc}")
+        finally:
+            wx.CallAfter(self._on_extraction_finished, collected, errors)
+
+    def _on_progress(self, file_index: int, file_count: int, file_name: str, page: int, total: int) -> None:
+        if not self._processing:
+            return
+        ratio = (page / total) if total else 1.0
+        overall = int(((file_index + ratio) / max(1, file_count)) * 100)
+        self.gauge.SetValue(max(0, min(100, overall)))
+        self.status_text.SetLabel(
+            f"Extracting {file_name} - page {page:,}/{total:,} ({file_index + 1}/{file_count})"
+        )
+
+    def _on_extraction_finished(self, bills: list[Bill], errors: list[str]) -> None:
+        self._processing = False
+        self._set_processing_ui(False)
+        self.gauge.SetValue(0)
+
+        if bills:
+            self.repo.upsert_many(bills)
+            self.bills.extend(bills)
+            mouzas = sorted({b.mouza for b in bills if b.mouza}, key=str.lower)
+            if len(mouzas) == 1:
+                self._selected_mouza = mouzas[0]
+            self._refresh_all()
+            self.status_text.SetLabel(
+                f"Extracted {len(bills):,} bill(s) from {len(mouzas):,} Mouza(s)."
+            )
+        else:
+            self.status_text.SetLabel("No bills were extracted.")
+
+        if errors:
+            wx.MessageBox(
+                "Some PDF files could not be processed:\n\n" + "\n".join(errors[:12]),
+                "Extraction Warning",
+                wx.OK | wx.ICON_WARNING,
+                parent=self,
+            )
+
+    def _set_processing_ui(self, processing: bool) -> None:
+        for button in (
+            self.btn_open, self.btn_export, self.btn_clear,
+            self.btn_delete_mouza, self.btn_view, self.btn_delete, self.btn_dedupe,
+        ):
+            button.Enable(not processing)
+        self.search_ctrl.Enable(not processing)
+        self.mouza_choice.Enable(not processing)
+        self.table.Enable(not processing)
+        self.gauge.Show(processing)
+        self.Layout()
+
+    # ------------------------------------------------------------------
+    # Export / delete / view
+    # ------------------------------------------------------------------
+    def _on_export(self, event: wx.CommandEvent) -> None:
+        if not self.view_bills:
+            wx.MessageBox("There is no data to export.", "Export Excel", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+
+        mouza = self._selected_mouza or "All_Mouzas"
+        default_name = f"Abiana_{mouza}_{datetime.now():%Y%m%d_%H%M%S}.xlsx".replace(" ", "_")
+        with wx.FileDialog(
+            self,
+            "Export bills to Excel",
+            defaultDir=str(exports_dir()),
+            defaultFile=default_name,
+            wildcard="Excel Workbook (*.xlsx)|*.xlsx",
+            style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT,
+        ) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            output_path = dialog.GetPath()
+
+        try:
+            saved = export_bills_to_excel(self.view_bills, output_path, sheet_name=mouza, include_area=True)
+        except Exception as exc:
+            wx.MessageBox(f"Could not export Excel file:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+            return
+
+        self.status_text.SetLabel(f"Excel saved: {saved}")
+        wx.MessageBox(
+            f"Excel file saved successfully with Mouza Name column:\n{saved}",
+            "Export Complete",
+            wx.OK | wx.ICON_INFORMATION,
+            parent=self,
+        )
+
+    def _selected_bill(self) -> Bill | None:
+        row = self.table.GetSelectedRow()
+        if row == wx.NOT_FOUND or row >= len(self.view_bills):
+            return None
+        return self.view_bills[row]
+
+    def _on_view_bill(self, event: wx.CommandEvent) -> None:
+        bill = self._selected_bill()
+        if bill is None:
+            wx.MessageBox("Select a bill row first.", "View Bill", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        dialog = BillDialog(self, bill)
+        try:
+            dialog.ShowModal()
+        finally:
+            dialog.Destroy()
+
+    def _on_delete_selected(self, event: wx.CommandEvent) -> None:
+        bill = self._selected_bill()
+        if bill is None:
+            wx.MessageBox("Select a bill row first.", "Delete Bill", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        if wx.MessageBox(
+            f"Delete the selected bill?\n\n{bill.name} - {bill.psid}",
+            "Confirm Delete",
+            wx.YES_NO | wx.ICON_QUESTION,
+            parent=self,
+        ) != wx.YES:
+            return
+        self.repo.delete(bill.id)
+        self.bills = [b for b in self.bills if b.id != bill.id]
+        self._refresh_all()
+
+    def _on_delete_mouza(self, event: wx.CommandEvent) -> None:
+        mouza = self._selected_mouza
+        if not mouza:
+            wx.MessageBox("Select a specific Mouza in the filter first.", "Delete Mouza", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        count = sum(1 for b in self.bills if b.mouza == mouza)
+        if wx.MessageBox(
+            f"Delete all {count:,} record(s) of Mouza:\n{mouza}?",
+            "Confirm Delete Mouza",
+            wx.YES_NO | wx.ICON_WARNING,
+            parent=self,
+        ) != wx.YES:
+            return
+        self.repo.delete_by_mouza(mouza)
+        self.bills = [b for b in self.bills if b.mouza != mouza]
+        self._selected_mouza = None
+        self._refresh_all()
+
+    def _on_clear_all(self, event: wx.CommandEvent) -> None:
+        if not self.bills:
+            wx.MessageBox("There is no data to clear.", "Clear All", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        if wx.MessageBox(
+            f"Delete ALL {len(self.bills):,} saved bills?\nThis cannot be undone.",
+            "Confirm Clear All",
+            wx.YES_NO | wx.ICON_WARNING,
+            parent=self,
+        ) != wx.YES:
+            return
+        self.repo.clear_all()
+        self.bills = []
+        self._selected_mouza = None
+        self._refresh_all()
+        self.status_text.SetLabel("All bills cleared.")
+
+    def _on_remove_duplicates(self, event: wx.CommandEvent) -> None:
+        seen: set[str] = set()
+        keep: list[Bill] = []
+        removed: list[Bill] = []
+        for bill in self.bills:
+            key = bill.duplicated_psid_key()
+            if key and key in seen:
+                removed.append(bill)
+            else:
+                keep.append(bill)
+                if key:
+                    seen.add(key)
+
+        if not removed:
+            wx.MessageBox("No duplicate PSIDs were found.", "Duplicates", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        if wx.MessageBox(
+            f"Remove {len(removed):,} duplicate bill(s) and keep the first occurrence of each PSID?",
+            "Remove Duplicates",
+            wx.YES_NO | wx.ICON_QUESTION,
+            parent=self,
+        ) != wx.YES:
+            return
+        self.repo.delete_many([b.id for b in removed])
+        self.bills = keep
+        self._refresh_all()
+        self.status_text.SetLabel(f"Removed {len(removed):,} duplicate bill(s).")
+
+    def _on_about(self, event: wx.CommandEvent) -> None:
+        wx.MessageBox(
+            "Abiana Pro - Offline Desktop Edition\n\n"
+            "Punjab Abiana PDF extractor built with wxPython.\n"
+            "All data stays on this computer. No login, no internet connection required.",
+            "About Abiana Pro",
+            wx.OK | wx.ICON_INFORMATION,
+            parent=self,
+        )
+
+    # ------------------------------------------------------------------
+    # Close
+    # ------------------------------------------------------------------
+    def _on_close(self, event: wx.CloseEvent) -> None:
+        if self._processing:
+            answer = wx.MessageBox(
+                "PDF extraction is still running. Close the application anyway?",
+                "Extraction Running",
+                wx.YES_NO | wx.ICON_QUESTION,
+                parent=self,
+            )
+            if answer != wx.YES:
+                event.Veto()
+                return
+            self._cancel.set()
+        if not self._closed:
+            self._closed = True
+            try:
+                self.repo.close()
+            except Exception:
+                pass
+        event.Skip()

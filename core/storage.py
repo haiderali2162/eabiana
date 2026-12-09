@@ -1,0 +1,118 @@
+"""Portable SQLite persistence for extracted bills."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Iterable
+
+from core.models import Bill, utc_now_iso
+from core.paths import portable_data_dir
+
+
+_EDITABLE_COLUMNS = {"psid", "khata", "name", "father", "amount", "late", "area", "mouza", "status", "pdf_path", "page_number"}
+
+
+class BillRepository:
+    """Thread-safe SQLite repository stored inside the portable data folder."""
+
+    def __init__(self, db_path: Path | None = None):
+        self.db_path = db_path or (portable_data_dir() / "abiana_bills.sqlite3")
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bills (
+                    id TEXT PRIMARY KEY,
+                    psid TEXT NOT NULL DEFAULT 'N/A',
+                    khata TEXT NOT NULL DEFAULT 'N/A',
+                    name TEXT NOT NULL DEFAULT 'N/A',
+                    father TEXT NOT NULL DEFAULT 'N/A',
+                    amount TEXT NOT NULL DEFAULT '0',
+                    late TEXT NOT NULL DEFAULT '0',
+                    area TEXT NOT NULL DEFAULT '',
+                    mouza TEXT NOT NULL DEFAULT 'N/A',
+                    status TEXT NOT NULL DEFAULT 'UNPAID',
+                    pdf_path TEXT NOT NULL DEFAULT '',
+                    page_number INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_bills_mouza ON bills(mouza)")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_bills_psid ON bills(psid)")
+            self._conn.commit()
+
+    def load_all(self) -> list[Bill]:
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT id, psid, khata, name, father, amount, late, area, mouza, status, pdf_path, page_number, updated_at "
+                "FROM bills ORDER BY mouza COLLATE NOCASE, name COLLATE NOCASE, id"
+            )
+            return [Bill.from_db_row(tuple(row)) for row in cursor.fetchall()]
+
+    def upsert_many(self, bills: Iterable[Bill]) -> int:
+        rows = [bill.to_db_tuple() for bill in bills]
+        if not rows:
+            return 0
+        with self._lock:
+            self._conn.executemany(
+                """
+                INSERT INTO bills (id, psid, khata, name, father, amount, late, area, mouza, status, pdf_path, page_number, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    psid=excluded.psid, khata=excluded.khata, name=excluded.name, father=excluded.father,
+                    amount=excluded.amount, late=excluded.late, area=excluded.area, mouza=excluded.mouza,
+                    status=excluded.status, pdf_path=excluded.pdf_path, page_number=excluded.page_number,
+                    updated_at=excluded.updated_at
+                """,
+                rows,
+            )
+            self._conn.commit()
+        return len(rows)
+
+    def update_field(self, bill_id: str, field: str, value: object) -> None:
+        if field not in _EDITABLE_COLUMNS:
+            raise ValueError(f"Cannot edit column: {field}")
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE bills SET {field}=?, updated_at=? WHERE id=?",
+                (value, utc_now_iso(), bill_id),
+            )
+            self._conn.commit()
+
+    def delete(self, bill_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM bills WHERE id=?", (bill_id,))
+            self._conn.commit()
+
+    def delete_many(self, bill_ids: Iterable[str]) -> int:
+        ids = [(str(bill_id),) for bill_id in bill_ids]
+        if not ids:
+            return 0
+        with self._lock:
+            self._conn.executemany("DELETE FROM bills WHERE id=?", ids)
+            self._conn.commit()
+        return len(ids)
+
+    def delete_by_mouza(self, mouza: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM bills WHERE mouza=?", (mouza,))
+            self._conn.commit()
+
+    def clear_all(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM bills")
+            self._conn.commit()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()

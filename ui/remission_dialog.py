@@ -8,6 +8,7 @@ the result can be exported to Excel, ODF or PDF.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 
 import wx
@@ -17,9 +18,13 @@ from core.excel_export import export_bills_to_excel
 from core.models import Bill
 from core.numbers import to_float
 from core.paths import exports_dir
-from core.remission import RemissionResult, calculate_remission
+from core.remission import MouzaLimit, RemissionResult, calculate_remission
 from core.report_export import export_bills_to_odf, export_bills_to_pdf
+from core.storage import BillRepository
+from ui.mouza_limits_dialog import MouzaLimitsDialog
 from ui.pdf_options_dialog import PdfOptionsDialog
+from ui.progress import run_with_progress
+from ui.saved_remission_dialog import SavedRemissionDialog
 
 _PREVIEW_LIMIT = 2000
 
@@ -39,7 +44,7 @@ def _parse_optional_int(ctrl: wx.TextCtrl) -> int | None:
 
 
 class RemissionDialog(wx.Dialog):
-    def __init__(self, parent: wx.Window, bills: list[Bill]):
+    def __init__(self, parent: wx.Window, bills: list[Bill], repository: BillRepository | None = None):
         super().__init__(
             parent,
             title="Remission Calculator",
@@ -47,7 +52,9 @@ class RemissionDialog(wx.Dialog):
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
         self.bills = list(bills)
+        self.repo = repository
         self.result: RemissionResult | None = None
+        self.mouza_limits: dict[str, MouzaLimit] = {}
         self._mouza_values: list[str | None] = [None]
 
         panel = wx.Panel(self)
@@ -55,16 +62,27 @@ class RemissionDialog(wx.Dialog):
 
         # ----- Scope -----
         scope_box = wx.StaticBox(panel, label="Scope (one Mouza or all saved bills)")
-        scope_sizer = wx.StaticBoxSizer(scope_box, wx.HORIZONTAL)
-        scope_sizer.Add(wx.StaticText(scope_box, label="Mouza:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        scope_sizer = wx.StaticBoxSizer(scope_box, wx.VERTICAL)
+
+        scope_row = wx.BoxSizer(wx.HORIZONTAL)
+        scope_row.Add(wx.StaticText(scope_box, label="Mouza:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.mouza_choice = wx.Choice(scope_box)
         self.mouza_choice.SetMinSize((260, -1))
-        scope_sizer.Add(self.mouza_choice, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
-        scope_sizer.Add(wx.StaticText(scope_box, label="Exclude bills below (PKR):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        scope_row.Add(self.mouza_choice, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
+        scope_row.Add(wx.StaticText(scope_box, label="Exclude bills below (PKR):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
         self.min_amount_ctrl = wx.TextCtrl(scope_box, size=(100, -1))
-        scope_sizer.Add(self.min_amount_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
+        scope_row.Add(self.min_amount_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
         self.scope_total_label = wx.StaticText(scope_box, label="")
-        scope_sizer.Add(self.scope_total_label, 0, wx.ALIGN_CENTER_VERTICAL)
+        scope_row.Add(self.scope_total_label, 0, wx.ALIGN_CENTER_VERTICAL)
+        scope_sizer.Add(scope_row, 0, wx.EXPAND | wx.ALL, 6)
+
+        limits_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_limits = wx.Button(scope_box, label="Per-Mouza Limits...")
+        self.limits_label = wx.StaticText(scope_box, label="No per-Mouza limits")
+        limits_row.Add(self.btn_limits, 0, wx.RIGHT, 8)
+        limits_row.Add(self.limits_label, 0, wx.ALIGN_CENTER_VERTICAL)
+        scope_sizer.Add(limits_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+
         root.Add(scope_sizer, 0, wx.EXPAND | wx.ALL, 8)
 
         # ----- Targets -----
@@ -101,6 +119,15 @@ class RemissionDialog(wx.Dialog):
         )
         target.Add(hint, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
         root.Add(target, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
+        saved_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_save = wx.Button(panel, label="💾 Save Remission")
+        self.btn_load = wx.Button(panel, label="📂 Load Saved")
+        self.saved_label = wx.StaticText(panel, label="")
+        saved_row.Add(self.btn_save, 0, wx.RIGHT, 6)
+        saved_row.Add(self.btn_load, 0, wx.RIGHT, 10)
+        saved_row.Add(self.saved_label, 0, wx.ALIGN_CENTER_VERTICAL)
+        root.Add(saved_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         # ----- Summary -----
         summary_box = wx.StaticBox(panel, label="Result Summary")
@@ -165,6 +192,9 @@ class RemissionDialog(wx.Dialog):
         self.btn_calculate.Bind(wx.EVT_BUTTON, self._on_calculate)
         self.mouza_choice.Bind(wx.EVT_CHOICE, self._on_scope_changed)
         self.min_amount_ctrl.Bind(wx.EVT_TEXT, self._on_scope_changed)
+        self.btn_limits.Bind(wx.EVT_BUTTON, self._on_open_limits)
+        self.btn_save.Bind(wx.EVT_BUTTON, self._on_save)
+        self.btn_load.Bind(wx.EVT_BUTTON, self._on_load_saved)
         self.btn_excel.Bind(wx.EVT_BUTTON, self._on_export_excel)
         self.btn_odf.Bind(wx.EVT_BUTTON, self._on_export_odf)
         self.btn_pdf.Bind(wx.EVT_BUTTON, self._on_export_pdf)
@@ -181,6 +211,8 @@ class RemissionDialog(wx.Dialog):
         self._mouza_values = [None] + mouzas
         self.mouza_choice.Set([f"All Mouzas ({len(self.bills):,})"] + [f"{m} ({counts[m]:,})" for m in mouzas])
         self.mouza_choice.SetSelection(0)
+        self.btn_limits.Enable(True)
+        self._update_limits_label()
         self._update_scope_total()
 
     def _min_amount(self) -> float | None:
@@ -189,9 +221,12 @@ class RemissionDialog(wx.Dialog):
         except ValueError:
             return None
 
-    def _scoped_bills(self) -> list[Bill]:
+    def _selected_scope(self) -> str | None:
         index = self.mouza_choice.GetSelection()
-        scope = self._mouza_values[index] if 0 <= index < len(self._mouza_values) else None
+        return self._mouza_values[index] if 0 <= index < len(self._mouza_values) else None
+
+    def _scoped_bills(self) -> list[Bill]:
+        scope = self._selected_scope()
         bills = self.bills if scope is None else [b for b in self.bills if (b.mouza or "N/A") == scope]
         minimum = self._min_amount()
         if minimum is not None:
@@ -199,18 +234,39 @@ class RemissionDialog(wx.Dialog):
         return bills
 
     def _selected_scope_name(self) -> str:
-        index = self.mouza_choice.GetSelection()
-        scope = self._mouza_values[index] if 0 <= index < len(self._mouza_values) else None
-        return scope or "All_Mouzas"
+        return self._selected_scope() or "All_Mouzas"
 
     def _update_scope_total(self) -> None:
         scoped = self._scoped_bills()
         total_amount = sum(to_float(b.amount) for b in scoped)
         self.scope_total_label.SetLabel(f"Scope total: {len(scoped):,} bills  |  PKR {total_amount:,.0f}")
 
-    def _on_scope_changed(self, event: wx.CommandEvent) -> None:
+    def _on_scope_changed(self, event: wx.CommandEvent | None) -> None:
+        self.btn_limits.Enable(self._selected_scope() is None)
         self._update_scope_total()
         self._clear_result()
+
+    def _on_open_limits(self, event: wx.CommandEvent) -> None:
+        totals: dict[str, tuple[int, float]] = {}
+        for bill in self.bills:
+            mouza = bill.mouza or "N/A"
+            count, amount = totals.get(mouza, (0, 0.0))
+            totals[mouza] = (count + 1, amount + to_float(bill.amount))
+
+        dialog = MouzaLimitsDialog(self, totals, self.mouza_limits)
+        try:
+            if dialog.ShowModal() == wx.ID_OK:
+                self.mouza_limits = dialog.get_limits()
+                self._update_limits_label()
+                self._clear_result()
+        finally:
+            dialog.Destroy()
+
+    def _update_limits_label(self) -> None:
+        count = len(self.mouza_limits)
+        self.limits_label.SetLabel(
+            "No per-Mouza limits" if count == 0 else f"{count} Mouza limit(s) configured"
+        )
 
     def _clear_result(self) -> None:
         self.result = None
@@ -245,6 +301,7 @@ class RemissionDialog(wx.Dialog):
                     amount_percent=amount_pct,
                     count=count,
                     count_percent=count_pct,
+                    mouza_limits=self.mouza_limits if self._selected_scope() is None else None,
                 )
         except ValueError as exc:
             wx.MessageBox(str(exc), "Remission", wx.OK | wx.ICON_WARNING, parent=self)
@@ -286,6 +343,89 @@ class RemissionDialog(wx.Dialog):
             button.Enable(result.selected_count > 0)
 
     # ------------------------------------------------------------------
+    # Save / load remission criteria
+    # ------------------------------------------------------------------
+    def _criteria_dict(self) -> dict:
+        return {
+            "scope": self._selected_scope(),
+            "min_amount": self.min_amount_ctrl.GetValue().strip(),
+            "amount": self.amount_ctrl.GetValue().strip(),
+            "amount_percent": self.amount_pct_ctrl.GetValue().strip(),
+            "count": self.count_ctrl.GetValue().strip(),
+            "count_percent": self.count_pct_ctrl.GetValue().strip(),
+            "mouza_limits": {mouza: limit.to_dict() for mouza, limit in self.mouza_limits.items()},
+        }
+
+    def _on_save(self, event: wx.CommandEvent) -> None:
+        if self.repo is None:
+            wx.MessageBox("Saving is not available.", "Save Remission", wx.OK | wx.ICON_WARNING, parent=self)
+            return
+        default_name = f"Remission {datetime.now():%Y-%m-%d %H:%M}"
+        with wx.TextEntryDialog(self, "Name for this remission:", "Save Remission", default_name) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            name = dialog.GetValue().strip() or default_name
+
+        result = self.result
+        saved = self.repo.save_remission(
+            name=name,
+            criteria=self._criteria_dict(),
+            selected_bill_ids=[b.id for b in result.selected] if result else [],
+            target_amount=result.target_amount if result else 0,
+            target_count=result.target_count if result else 0,
+            selected_amount=result.selected_amount if result else 0,
+            selected_count=result.selected_count if result else 0,
+        )
+        self.saved_label.SetLabel(f"Saved: {saved.name}")
+
+    def _on_load_saved(self, event: wx.CommandEvent) -> None:
+        if self.repo is None:
+            wx.MessageBox("Loading is not available.", "Load Remission", wx.OK | wx.ICON_WARNING, parent=self)
+            return
+        dialog = SavedRemissionDialog(self, self.repo)
+        try:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            item = dialog.get_selected_remission()
+        finally:
+            dialog.Destroy()
+        if item is None:
+            return
+        try:
+            criteria = json.loads(item.criteria_json or "{}")
+        except Exception:
+            criteria = {}
+        self._apply_criteria(criteria)
+        self.saved_label.SetLabel(f"Loaded: {item.name}")
+        self._on_calculate(None)
+
+    def _apply_criteria(self, criteria: dict) -> None:
+        scope = criteria.get("scope")
+        if scope:
+            try:
+                index = self._mouza_values.index(scope)
+            except ValueError:
+                index = 0
+        else:
+            index = 0
+        self.mouza_choice.SetSelection(index)
+
+        self.min_amount_ctrl.SetValue(str(criteria.get("min_amount") or ""))
+        self.amount_ctrl.SetValue(str(criteria.get("amount") or ""))
+        self.amount_pct_ctrl.SetValue(str(criteria.get("amount_percent") or ""))
+        self.count_ctrl.SetValue(str(criteria.get("count") or ""))
+        self.count_pct_ctrl.SetValue(str(criteria.get("count_percent") or ""))
+
+        limits = criteria.get("mouza_limits") or {}
+        self.mouza_limits = {
+            mouza: MouzaLimit.from_dict(data) for mouza, data in limits.items()
+        }
+        self._update_limits_label()
+        self.btn_limits.Enable(scope is None)
+        self._update_scope_total()
+        self._clear_result()
+
+    # ------------------------------------------------------------------
     def _default_name(self, extension: str) -> str:
         scope = self._selected_scope_name().replace(" ", "_")
         return f"Remission_{scope}_{datetime.now():%Y%m%d_%H%M%S}.{extension}"
@@ -317,12 +457,19 @@ class RemissionDialog(wx.Dialog):
         path = self._save_path("Export remission bills to Excel", "xlsx", "Excel Workbook (*.xlsx)|*.xlsx")
         if not path:
             return
-        try:
-            export_bills_to_excel(self.result.selected, path, sheet_name=self._selected_scope_name())
-        except Exception as exc:
-            wx.MessageBox(f"Excel export failed:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
-            return
-        wx.MessageBox(f"Excel file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+        selected = list(self.result.selected)
+        scope = self._selected_scope_name()
+
+        def task():
+            return export_bills_to_excel(selected, path, sheet_name=scope)
+
+        def done(result, error):
+            if error is not None:
+                wx.MessageBox(f"Excel export failed:\n{error}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+                return
+            wx.MessageBox(f"Excel file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+
+        run_with_progress(self, "Exporting Excel", "Writing remission bills to Excel...", task, done)
 
     def _on_export_odf(self, event: wx.CommandEvent) -> None:
         if not self.result or not self.result.selected:
@@ -330,12 +477,19 @@ class RemissionDialog(wx.Dialog):
         path = self._save_path("Export remission bills to ODF", "ods", "ODF Spreadsheet (*.ods)|*.ods")
         if not path:
             return
-        try:
-            export_bills_to_odf(self.result.selected, path, sheet_name=self._selected_scope_name())
-        except Exception as exc:
-            wx.MessageBox(f"ODF export failed:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
-            return
-        wx.MessageBox(f"ODF file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+        selected = list(self.result.selected)
+        scope = self._selected_scope_name()
+
+        def task():
+            return export_bills_to_odf(selected, path, sheet_name=scope)
+
+        def done(result, error):
+            if error is not None:
+                wx.MessageBox(f"ODF export failed:\n{error}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+                return
+            wx.MessageBox(f"ODF file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+
+        run_with_progress(self, "Exporting ODF", "Writing remission bills to ODF...", task, done)
 
     def _on_export_pdf(self, event: wx.CommandEvent) -> None:
         if not self.result or not self.result.selected:
@@ -357,9 +511,15 @@ class RemissionDialog(wx.Dialog):
         path = self._save_path("Export remission bills to PDF", "pdf", "PDF Document (*.pdf)|*.pdf")
         if not path:
             return
-        try:
-            export_bills_to_pdf(self.result.selected, path, options=options)
-        except Exception as exc:
-            wx.MessageBox(f"PDF export failed:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
-            return
-        wx.MessageBox(f"PDF file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+        selected = list(self.result.selected)
+
+        def task():
+            return export_bills_to_pdf(selected, path, options=options)
+
+        def done(result, error):
+            if error is not None:
+                wx.MessageBox(f"PDF export failed:\n{error}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+                return
+            wx.MessageBox(f"PDF file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+
+        run_with_progress(self, "Exporting PDF", "Writing remission bills to PDF...", task, done)

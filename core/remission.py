@@ -18,6 +18,40 @@ from core.numbers import to_float
 
 
 @dataclass(slots=True)
+class MouzaLimit:
+    """Optional per-Mouza caps applied while selecting remission bills."""
+
+    max_bills: int | None = None
+    bills_percent: float | None = None
+    max_amount: float | None = None
+    amount_percent: float | None = None
+
+    def is_empty(self) -> bool:
+        return all(
+            value is None
+            for value in (self.max_bills, self.bills_percent, self.max_amount, self.amount_percent)
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "max_bills": self.max_bills,
+            "bills_percent": self.bills_percent,
+            "max_amount": self.max_amount,
+            "amount_percent": self.amount_percent,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict | None) -> "MouzaLimit":
+        data = data or {}
+        return cls(
+            max_bills=int(data["max_bills"]) if data.get("max_bills") is not None else None,
+            bills_percent=float(data["bills_percent"]) if data.get("bills_percent") is not None else None,
+            max_amount=float(data["max_amount"]) if data.get("max_amount") is not None else None,
+            amount_percent=float(data["amount_percent"]) if data.get("amount_percent") is not None else None,
+        )
+
+
+@dataclass(slots=True)
 class RemissionResult:
     selected: list[Bill]
     remaining: list[Bill]
@@ -58,6 +92,7 @@ def calculate_remission(
     amount_percent: float | None = None,
     count: int | None = None,
     count_percent: float | None = None,
+    mouza_limits: dict[str, MouzaLimit] | None = None,
 ) -> RemissionResult:
     bill_list = list(bills)
     if not bill_list:
@@ -88,8 +123,15 @@ def calculate_remission(
         target_count = int(round(target_amount / average)) if average > 0 else 0
     target_count = max(0, min(target_count, total_count))
 
+    limits = {
+        mouza: limit for mouza, limit in (mouza_limits or {}).items()
+        if limit is not None and not limit.is_empty()
+    }
+
     if target_count == 0:
         selected_indices: set[int] = set()
+    elif limits:
+        selected_indices = _select_with_limits(bill_list, amounts, target_amount, target_count, limits)
     elif target_count >= total_count:
         selected_indices = set(range(total_count))
     else:
@@ -105,6 +147,122 @@ def calculate_remission(
         total_amount=total_amount,
         total_count=total_count,
     )
+
+
+def _select_with_limits(
+    bills: list[Bill],
+    amounts: list[float],
+    target_amount: float,
+    target_count: int,
+    limits: dict[str, MouzaLimit],
+) -> set[int]:
+    groups: dict[str, list[int]] = {}
+    for index, bill in enumerate(bills):
+        groups.setdefault(bill.mouza or "N/A", []).append(index)
+
+    mouzas = sorted(groups, key=str.lower)
+    indices_list = [groups[m] for m in mouzas]
+    count_caps: list[int] = []
+    amount_caps: list[float] = []
+
+    for mouza, indices in zip(mouzas, indices_list):
+        group_count = len(indices)
+        group_amount = sum(amounts[i] for i in indices)
+        limit = limits.get(mouza)
+        count_cap = group_count
+        amount_cap = group_amount
+        if limit is not None:
+            if limit.max_bills is not None:
+                count_cap = min(count_cap, max(0, int(limit.max_bills)))
+            if limit.bills_percent is not None:
+                count_cap = min(count_cap, int(round(group_count * max(0.0, limit.bills_percent) / 100.0)))
+            if limit.max_amount is not None:
+                amount_cap = min(amount_cap, max(0.0, float(limit.max_amount)))
+            if limit.amount_percent is not None:
+                amount_cap = min(amount_cap, group_amount * max(0.0, limit.amount_percent) / 100.0)
+        count_caps.append(max(0, count_cap))
+        amount_caps.append(max(0.0, amount_cap))
+
+    count_alloc = _allocate_int(target_count, count_caps)
+    active = [i for i, allocated in enumerate(count_alloc) if allocated > 0 and amount_caps[i] > 0]
+    if not active:
+        return set()
+
+    # Give the count of Mouzas that cannot receive an amount to active ones.
+    for index in range(len(count_alloc)):
+        if index in active or count_alloc[index] <= 0:
+            continue
+        leftover = count_alloc[index]
+        count_alloc[index] = 0
+        while leftover > 0:
+            progressed = False
+            for target in active:
+                if count_alloc[target] < count_caps[target]:
+                    count_alloc[target] += 1
+                    leftover -= 1
+                    progressed = True
+                    if leftover == 0:
+                        break
+            if not progressed:
+                break
+
+    amount_alloc = _allocate_float(target_amount, [amount_caps[i] for i in active])
+
+    selected: set[int] = set()
+    for position, group_index in enumerate(active):
+        bill_count = min(count_alloc[group_index], len(indices_list[group_index]))
+        bill_amount = amount_alloc[position]
+        if bill_count <= 0 or bill_amount <= 0:
+            continue
+        sub_amounts = [amounts[i] for i in indices_list[group_index]]
+        local = _select_subset(sub_amounts, bill_amount, bill_count)
+        selected.update(indices_list[group_index][local_index] for local_index in local)
+    return selected
+
+
+def _allocate_int(target: int, caps: list[int]) -> list[int]:
+    if target <= 0 or not caps:
+        return [0] * len(caps)
+    total_cap = sum(caps)
+    if total_cap <= 0:
+        return [0] * len(caps)
+    raw = [target * cap / total_cap for cap in caps]
+    allocation = [min(caps[i], int(raw[i])) for i in range(len(caps))]
+    leftover = target - sum(allocation)
+    order = sorted(range(len(caps)), key=lambda i: raw[i] - allocation[i], reverse=True)
+    while leftover > 0:
+        progressed = False
+        for index in order:
+            if leftover > 0 and allocation[index] < caps[index]:
+                allocation[index] += 1
+                leftover -= 1
+                progressed = True
+        if not progressed:
+            break
+    return allocation
+
+
+def _allocate_float(target: float, caps: list[float]) -> list[float]:
+    if target <= 0 or not caps:
+        return [0.0] * len(caps)
+    total_cap = sum(caps)
+    if total_cap <= 0:
+        return [0.0] * len(caps)
+    allocation = [0.0] * len(caps)
+    remaining = target
+    for _ in range(len(caps) + 2):
+        if remaining <= 1e-9:
+            break
+        capacity = [caps[i] - allocation[i] for i in range(len(caps))]
+        total_capacity = sum(capacity)
+        if total_capacity <= 1e-9:
+            break
+        for index in range(len(caps)):
+            if capacity[index] > 0:
+                add = min(capacity[index], remaining * capacity[index] / total_capacity)
+                allocation[index] += add
+        remaining = target - sum(allocation)
+    return allocation
 
 
 def _select_subset(amounts: list[float], target_amount: float, k: int) -> set[int]:

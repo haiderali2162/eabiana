@@ -17,6 +17,7 @@ from core.models import Bill
 from core.numbers import to_float
 from core.paths import exports_dir
 from core.storage import BillRepository
+from ui.progress import run_with_progress
 
 
 _STATUS_OPTIONS = [("All statuses", None), ("Pending (UNPAID)", "UNPAID"), ("Collected (PAID)", "PAID")]
@@ -314,12 +315,19 @@ class RecoveryDialog(wx.Dialog):
             if dialog.ShowModal() != wx.ID_OK:
                 return
             path = dialog.GetPath()
-        try:
-            export_bills_to_excel(scope, path, sheet_name=mouza, include_area=True, include_status=True)
-        except Exception as exc:
-            wx.MessageBox(f"Excel export failed:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
-            return
-        wx.MessageBox(f"Excel file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+
+        selected = list(scope)
+
+        def task():
+            return export_bills_to_excel(selected, path, sheet_name=mouza, include_area=True, include_status=True)
+
+        def done(result, error):
+            if error is not None:
+                wx.MessageBox(f"Excel export failed:\n{error}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+                return
+            wx.MessageBox(f"Excel file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+
+        run_with_progress(self, "Exporting Excel", "Writing recovery bills to Excel...", task, done)
 
     def _refresh_snapshots(self) -> None:
         snapshots = self.repo.load_recovery_snapshots()

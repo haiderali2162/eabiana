@@ -92,3 +92,18 @@ class RecoverySnapshot:
     recovered_count: int
     pending_count: int
     created_at: str
+
+
+@dataclass(slots=True)
+class SavedRemission:
+    """A saved remission criteria/result set."""
+
+    id: str
+    name: str
+    criteria_json: str
+    selected_ids_json: str
+    target_amount: float
+    target_count: int
+    selected_amount: float
+    selected_count: int
+    created_at: str

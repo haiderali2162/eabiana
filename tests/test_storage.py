@@ -55,6 +55,34 @@ def test_recovery_snapshot_roundtrip(tmp_path: Path) -> None:
         repo.close()
 
 
+def test_saved_remission_roundtrip(tmp_path: Path) -> None:
+    import json
+
+    repo = BillRepository(tmp_path / "bills.sqlite3")
+    try:
+        saved = repo.save_remission(
+            name="My Remission",
+            criteria={"scope": None, "amount": "2000", "mouza_limits": {"A": {"max_bills": 5}}},
+            selected_bill_ids=["id1", "id2"],
+            target_amount=2000,
+            target_count=2,
+            selected_amount=1900,
+            selected_count=2,
+        )
+        loaded = repo.load_saved_remissions()
+        assert len(loaded) == 1
+        assert loaded[0].id == saved.id
+        assert loaded[0].name == "My Remission"
+        assert json.loads(loaded[0].criteria_json)["amount"] == "2000"
+        assert json.loads(loaded[0].selected_ids_json) == ["id1", "id2"]
+        assert loaded[0].selected_amount == 1900
+
+        repo.delete_saved_remission(saved.id)
+        assert repo.load_saved_remissions() == []
+    finally:
+        repo.close()
+
+
 def test_migration_from_old_schema(tmp_path: Path) -> None:
     db_path = tmp_path / "old.sqlite3"
     conn = sqlite3.connect(db_path)

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from pathlib import Path
 from typing import Iterable
 
-from core.models import Bill, RecoverySnapshot, new_id, utc_now_iso
+from core.models import Bill, RecoverySnapshot, SavedRemission, new_id, utc_now_iso
 from core.paths import portable_data_dir
 
 
@@ -79,6 +80,21 @@ class BillRepository:
                     pending_amount REAL NOT NULL DEFAULT 0,
                     recovered_count INTEGER NOT NULL DEFAULT 0,
                     pending_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS saved_remissions (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    criteria_json TEXT NOT NULL,
+                    selected_ids_json TEXT NOT NULL,
+                    target_amount REAL NOT NULL DEFAULT 0,
+                    target_count INTEGER NOT NULL DEFAULT 0,
+                    selected_amount REAL NOT NULL DEFAULT 0,
+                    selected_count INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL
                 )
                 """
@@ -219,6 +235,67 @@ class BillRepository:
                 )
                 for row in cursor.fetchall()
             ]
+
+    # ------------------------------------------------------------------
+    # Saved remissions
+    # ------------------------------------------------------------------
+    def save_remission(
+        self,
+        name: str,
+        criteria: dict,
+        selected_bill_ids: Iterable[str],
+        target_amount: float,
+        target_count: int,
+        selected_amount: float,
+        selected_count: int,
+    ) -> SavedRemission:
+        saved = SavedRemission(
+            id=new_id(),
+            name=name or "Remission",
+            criteria_json=json.dumps(criteria, ensure_ascii=False),
+            selected_ids_json=json.dumps(list(selected_bill_ids), ensure_ascii=False),
+            target_amount=float(target_amount),
+            target_count=int(target_count),
+            selected_amount=float(selected_amount),
+            selected_count=int(selected_count),
+            created_at=utc_now_iso(),
+        )
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO saved_remissions
+                    (id, name, criteria_json, selected_ids_json, target_amount, target_count, selected_amount, selected_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    saved.id, saved.name, saved.criteria_json, saved.selected_ids_json,
+                    saved.target_amount, saved.target_count, saved.selected_amount,
+                    saved.selected_count, saved.created_at,
+                ),
+            )
+            self._conn.commit()
+        return saved
+
+    def load_saved_remissions(self) -> list[SavedRemission]:
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT id, name, criteria_json, selected_ids_json, target_amount, target_count, selected_amount, selected_count, created_at "
+                "FROM saved_remissions ORDER BY created_at DESC"
+            )
+            return [
+                SavedRemission(
+                    id=row[0], name=row[1], criteria_json=row[2], selected_ids_json=row[3],
+                    target_amount=float(row[4] or 0), target_count=int(row[5] or 0),
+                    selected_amount=float(row[6] or 0), selected_count=int(row[7] or 0),
+                    created_at=row[8] or "",
+                )
+                for row in cursor.fetchall()
+            ]
+
+    def delete_saved_remission(self, remission_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM saved_remissions WHERE id=?", (remission_id,))
+            self._conn.commit()
 
     def close(self) -> None:
         with self._lock:

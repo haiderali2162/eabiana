@@ -3,6 +3,8 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
+Current version: **1.2.0**
+
 ## Features
 
 - Select **multiple PDF files** at once (file picker).
@@ -20,14 +22,17 @@ offline: no login, no Firebase, no internet connection.
 - View / print a consumer bill.
 - **Remission Calculator**: calculate remission for one Mouza or all saved
   bills. Goals can be an amount and/or percentage, and a bill count and/or
-  bill percentage. Bills below a minimum amount can be excluded. Results can
-  be exported to **Excel, ODF or PDF**.
+  bill percentage. Bills below a minimum amount can be excluded. Per-Mouza
+  limits (max bills, bills %, max amount, amount %) can be configured when
+  working across all Mouzas. Criteria/results can be saved and loaded again.
+  Results can be exported to Excel, ODF or PDF.
 - **Customisable PDF report**: edit the title, details block, table column
   headings, totals label and footer, choose portrait/landscape and font size.
 - **Recovery Calculator**: filter saved bills by Mouza / year / crop season /
   minimum amount, mark bills as collected (PAID) or pending (UNPAID), see
   recovered and pending amounts, save the calculation in SQLite and export it
   to Excel.
+- Progress indicator shown during every export.
 - All data is stored locally in `data/abiana_bills.sqlite3` next to the app.
 
 ## Requirements
@@ -51,38 +56,53 @@ python -m pytest
 
 ## Build the portable single-file executable
 
+Easiest way (installs requirements and builds in one step):
+
+```powershell
+build.bat
+```
+
+Or manually:
+
 ```powershell
 python -m pip install -r requirements-dev.txt
 pyinstaller AbianaPro.spec --clean --noconfirm
 ```
 
 The executable is written to `dist/AbianaPro.exe`. It is a single portable
-file; copy it anywhere and run it. User data is created in a `data` folder next
-to the executable, so the app stays portable and never writes into the
-temporary PyInstaller extraction folder.
+file; copy it anywhere and run it. The version number is embedded in the EXE
+metadata and shown in the window title / About dialog. User data is created in
+a `data` folder next to the executable, so the app stays portable and never
+writes into the temporary PyInstaller extraction folder.
 
 ## Project layout
 
 ```
 main.py                 entry point
 core/                   headless business logic (no wx imports)
-  models.py             Bill / RecoverySnapshot dataclasses
+  models.py             Bill / RecoverySnapshot / SavedRemission dataclasses
   pdf_extractor.py      PyMuPDF extraction engine (port of js/extractor.js)
-  storage.py            SQLite repository (bills + recovery snapshots)
+  storage.py            SQLite repository (bills, recovery + saved remissions)
   excel_export.py       Excel export with Mouza Name column
-  report_export.py      ODF and PDF exports
-  remission.py          approximate remission subset selection
+  report_export.py      ODF and PDF exports (customisable PDF options)
+  remission.py          approximate remission subset selection + Mouza limits
   numbers.py            numeric / area parsing helpers
   paths.py              portable resource/data paths
+  version.py            application name and version
 ui/                     wxPython views
   main_frame.py         main window
   mouza_dialog.py       per-file Mouza name editor + year/season
   bill_dialog.py        bill preview / print dialog
-  remission_dialog.py   remission calculator + Excel/ODF/PDF export
+  remission_dialog.py   remission calculator + save/load + exports
+  mouza_limits_dialog.py per-Mouza remission caps editor
+  saved_remission_dialog.py saved remission browser
   pdf_options_dialog.py custom PDF headings / formatting
   recovery_dialog.py    recovery calculator + saved calculations
+  progress.py           pulsing export progress window
 tests/                  pytest tests for the core layer
 AbianaPro.spec          PyInstaller single-file build
+version_info.txt        Windows EXE version metadata
+build.bat               one-step portable EXE build
 ```
 
 ## Offline note

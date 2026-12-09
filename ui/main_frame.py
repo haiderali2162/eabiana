@@ -16,8 +16,10 @@ from core.numbers import area_to_marlas, to_float
 from core.paths import exports_dir
 from core.pdf_extractor import PdfExtractionService
 from core.storage import BillRepository
+from core.version import APP_TITLE, APP_VERSION
 from ui.bill_dialog import BillDialog
 from ui.mouza_dialog import MouzaDialog
+from ui.progress import run_with_progress
 from ui.recovery_dialog import RecoveryDialog
 from ui.remission_dialog import RemissionDialog
 
@@ -27,7 +29,7 @@ _COLUMN_FIELDS = ["__sr__", "mouza", "name", "father", "psid", "khata", "amount"
 
 class MainFrame(wx.Frame):
     def __init__(self, repository: BillRepository | None = None):
-        super().__init__(None, title="Abiana Pro - Offline PDF Extractor", size=(1320, 820))
+        super().__init__(None, title=APP_TITLE, size=(1320, 820))
         self.SetMinSize((1080, 660))
 
         self.repo = repository or BillRepository()
@@ -508,19 +510,22 @@ class MainFrame(wx.Frame):
                 return
             output_path = dialog.GetPath()
 
-        try:
-            saved = export_bills_to_excel(self.view_bills, output_path, sheet_name=mouza, include_area=True)
-        except Exception as exc:
-            wx.MessageBox(f"Could not export Excel file:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
-            return
+        def task():
+            return export_bills_to_excel(self.view_bills, output_path, sheet_name=mouza, include_area=True)
 
-        self.status_text.SetLabel(f"Excel saved: {saved}")
-        wx.MessageBox(
-            f"Excel file saved successfully with Mouza Name column:\n{saved}",
-            "Export Complete",
-            wx.OK | wx.ICON_INFORMATION,
-            parent=self,
-        )
+        def done(saved, error):
+            if error is not None:
+                wx.MessageBox(f"Could not export Excel file:\n{error}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+                return
+            self.status_text.SetLabel(f"Excel saved: {saved}")
+            wx.MessageBox(
+                f"Excel file saved successfully with Mouza Name column:\n{saved}",
+                "Export Complete",
+                wx.OK | wx.ICON_INFORMATION,
+                parent=self,
+            )
+
+        run_with_progress(self, "Exporting Excel", "Writing Excel file...", task, done)
 
     def _selected_bill(self) -> Bill | None:
         row = self.table.GetSelectedRow()
@@ -619,7 +624,7 @@ class MainFrame(wx.Frame):
         self.status_text.SetLabel(f"Removed {len(removed):,} duplicate bill(s).")
 
     def _on_remission(self, event: wx.CommandEvent) -> None:
-        dialog = RemissionDialog(self, self.bills)
+        dialog = RemissionDialog(self, self.bills, self.repo)
         try:
             dialog.ShowModal()
         finally:
@@ -636,7 +641,7 @@ class MainFrame(wx.Frame):
 
     def _on_about(self, event: wx.CommandEvent) -> None:
         wx.MessageBox(
-            "Abiana Pro - Offline Desktop Edition\n\n"
+            f"Abiana Pro - Offline Desktop Edition v{APP_VERSION}\n\n"
             "Punjab Abiana PDF extractor built with wxPython.\n"
             "All data stays on this computer. No login, no internet connection required.",
             "About Abiana Pro",

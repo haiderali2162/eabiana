@@ -8,6 +8,7 @@ import sys
 import wx
 
 from ui.main_frame import MainFrame
+from core.version import APP_NAME, APP_VERSION
 
 
 def _enable_high_dpi() -> None:
@@ -25,8 +26,8 @@ def _enable_high_dpi() -> None:
 
 class AbianaApp(wx.App):
     def OnInit(self) -> bool:
-        self.SetAppName("Abiana Pro")
-        self.SetAppDisplayName("Abiana Pro - Offline Extractor")
+        self.SetAppName(f"{APP_NAME} {APP_VERSION}")
+        self.SetAppDisplayName(f"{APP_NAME} - Offline Extractor v{APP_VERSION}")
         self.frame = MainFrame()
         self.frame.Show()
         self.SetTopWindow(self.frame)

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 
 from core.models import Bill
-from core.remission import calculate_remission
+from core.remission import MouzaLimit, calculate_remission
 
 
 def _bills(count: int = 150) -> list[Bill]:
@@ -58,3 +60,35 @@ def test_invalid_targets(kwargs: dict) -> None:
 def test_empty_bills() -> None:
     with pytest.raises(ValueError):
         calculate_remission([], amount=10)
+
+
+def _two_mouzas() -> list[Bill]:
+    return (
+        [Bill(id=f"a{i}", amount="100", mouza="A") for i in range(100)]
+        + [Bill(id=f"b{i}", amount="100", mouza="B") for i in range(50)]
+    )
+
+
+def test_mouza_limits_cap_bills() -> None:
+    limits = {"A": MouzaLimit(max_bills=60), "B": MouzaLimit(max_bills=20)}
+    result = calculate_remission(_two_mouzas(), amount=9000, count=90, mouza_limits=limits)
+    counts = Counter(b.mouza for b in result.selected)
+    assert counts["A"] <= 60
+    assert counts["B"] <= 20
+    assert result.selected_count <= 80
+
+
+def test_mouza_limits_percentage_and_amount() -> None:
+    limits = {"A": MouzaLimit(bills_percent=50, amount_percent=50)}
+    result = calculate_remission(_two_mouzas(), amount=10000, count=100, mouza_limits=limits)
+    a_selected = [b for b in result.selected if b.mouza == "A"]
+    assert len(a_selected) <= 50
+    assert sum(float(b.amount) for b in a_selected) <= 5001
+
+
+def test_mouza_limit_serialisation() -> None:
+    limit = MouzaLimit(max_bills=10, bills_percent=25.5, max_amount=5000, amount_percent=40)
+    restored = MouzaLimit.from_dict(limit.to_dict())
+    assert restored == limit
+    assert MouzaLimit().is_empty() is True
+    assert limit.is_empty() is False

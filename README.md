@@ -14,16 +14,20 @@ offline: no login, no Firebase, no internet connection.
   imported bill, so data is kept Mouza, year and season wise.
 - Extracts PSID, Consumer Name, Father Name, Khata No, Within Due, After Due
   and Area from every page.
-- Search, Mouza filter, sortable columns and editable table cells.
+- Search, Mouza filter, minimum-amount filter, sortable columns and editable table cells.
 - Live dashboard: total bills, duplicate PSIDs and total collection.
 - **Excel export always contains a `Mouza Name` column.**
 - View / print a consumer bill.
 - **Remission Calculator**: calculate remission for one Mouza or all saved
   bills. Goals can be an amount and/or percentage, and a bill count and/or
-  bill percentage. Results can be exported to **Excel, ODF or PDF**.
-- **Recovery Calculator**: filter saved bills by Mouza / year / crop season,
-  mark bills as collected (PAID) or pending (UNPAID), see recovered and
-  pending amounts, save the calculation in SQLite and export it to Excel.
+  bill percentage. Bills below a minimum amount can be excluded. Results can
+  be exported to **Excel, ODF or PDF**.
+- **Customisable PDF report**: edit the title, details block, table column
+  headings, totals label and footer, choose portrait/landscape and font size.
+- **Recovery Calculator**: filter saved bills by Mouza / year / crop season /
+  minimum amount, mark bills as collected (PAID) or pending (UNPAID), see
+  recovered and pending amounts, save the calculation in SQLite and export it
+  to Excel.
 - All data is stored locally in `data/abiana_bills.sqlite3` next to the app.
 
 ## Requirements
@@ -75,6 +79,7 @@ ui/                     wxPython views
   mouza_dialog.py       per-file Mouza name editor + year/season
   bill_dialog.py        bill preview / print dialog
   remission_dialog.py   remission calculator + Excel/ODF/PDF export
+  pdf_options_dialog.py custom PDF headings / formatting
   recovery_dialog.py    recovery calculator + saved calculations
 tests/                  pytest tests for the core layer
 AbianaPro.spec          PyInstaller single-file build

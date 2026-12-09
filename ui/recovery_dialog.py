@@ -82,7 +82,10 @@ class RecoveryDialog(wx.Dialog):
         filters.Add(wx.StaticText(page, label="Status:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
         self.status_choice = wx.Choice(page, choices=[label for label, _ in _STATUS_OPTIONS])
         self.status_choice.SetSelection(0)
-        filters.Add(self.status_choice, 0, wx.ALIGN_CENTER_VERTICAL)
+        filters.Add(self.status_choice, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 12)
+        filters.Add(wx.StaticText(page, label="Min Amount:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.min_amount_ctrl = wx.TextCtrl(page, size=(90, -1))
+        filters.Add(self.min_amount_ctrl, 0, wx.ALIGN_CENTER_VERTICAL)
         root.Add(filters, 0, wx.EXPAND | wx.ALL, 8)
 
         summary_box = wx.StaticBox(page, label="Recovery Summary (current Mouza / Year / Season scope)")
@@ -135,6 +138,7 @@ class RecoveryDialog(wx.Dialog):
         self.year_choice.Bind(wx.EVT_CHOICE, self._on_filter_changed)
         self.season_choice.Bind(wx.EVT_CHOICE, self._on_filter_changed)
         self.status_choice.Bind(wx.EVT_CHOICE, self._on_filter_changed)
+        self.min_amount_ctrl.Bind(wx.EVT_TEXT, self._on_filter_changed)
         self.btn_mark_paid.Bind(wx.EVT_BUTTON, lambda e: self._mark_selected("PAID"))
         self.btn_mark_unpaid.Bind(wx.EVT_BUTTON, lambda e: self._mark_selected("UNPAID"))
         self.btn_save_snapshot.Bind(wx.EVT_BUTTON, self._on_save_snapshot)
@@ -193,12 +197,23 @@ class RecoveryDialog(wx.Dialog):
         mouza = self._selected_value(self.mouza_choice, self._mouza_values)
         year = self._selected_value(self.year_choice, self._year_values)
         season = self._selected_value(self.season_choice, self._season_values)
+        minimum = self._min_amount()
         return [
             b for b in self.bills
             if (mouza is None or (b.mouza or "N/A") == mouza)
             and (year is None or b.year == year)
             and (season is None or b.season == season)
+            and (minimum is None or to_float(b.amount) >= minimum)
         ]
+
+    def _min_amount(self) -> float | None:
+        text = self.min_amount_ctrl.GetValue().strip().replace(",", "")
+        if not text:
+            return None
+        try:
+            return max(0.0, float(text))
+        except ValueError:
+            return None
 
     def _on_filter_changed(self, event: wx.CommandEvent) -> None:
         self._apply_filters()

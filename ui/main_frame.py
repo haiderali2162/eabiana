@@ -67,7 +67,12 @@ class MainFrame(wx.Frame):
         toolbar.Add(wx.StaticText(panel, label="Search:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
         self.search_ctrl = wx.TextCtrl(panel, style=wx.TE_PROCESS_ENTER)
         self.search_ctrl.SetMinSize((230, -1))
-        toolbar.Add(self.search_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
+        toolbar.Add(self.search_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 10)
+
+        toolbar.Add(wx.StaticText(panel, label="Min Amt:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
+        self.min_amount_ctrl = wx.TextCtrl(panel, size=(90, -1))
+        self.min_amount_ctrl.SetHint("e.g. 500")
+        toolbar.Add(self.min_amount_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
 
         toolbar.Add(wx.StaticText(panel, label="Mouza:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 4)
         self.mouza_choice = wx.Choice(panel)
@@ -191,6 +196,7 @@ class MainFrame(wx.Frame):
         self.btn_dedupe.Bind(wx.EVT_BUTTON, self._on_remove_duplicates)
 
         self.search_ctrl.Bind(wx.EVT_TEXT, lambda e: self._apply_filters())
+        self.min_amount_ctrl.Bind(wx.EVT_TEXT, lambda e: self._apply_filters())
         self.mouza_choice.Bind(wx.EVT_CHOICE, self._on_mouza_changed)
         self.table.Bind(dv.EVT_DATAVIEW_ITEM_VALUE_CHANGED, self._on_value_changed)
         self.table.Bind(dv.EVT_DATAVIEW_COLUMN_HEADER_CLICK, self._on_header_click)
@@ -229,6 +235,10 @@ class MainFrame(wx.Frame):
         if self._selected_mouza is not None:
             items = [b for b in items if b.mouza == self._selected_mouza]
 
+        minimum = self._min_amount_filter()
+        if minimum is not None:
+            items = [b for b in items if to_float(b.amount) >= minimum]
+
         if term:
             def matches(bill: Bill) -> bool:
                 haystack = (
@@ -247,6 +257,15 @@ class MainFrame(wx.Frame):
         self.view_bills = items
         self._populate_table()
         self._update_stats()
+
+    def _min_amount_filter(self) -> float | None:
+        text = self.min_amount_ctrl.GetValue().strip().replace(",", "")
+        if not text:
+            return None
+        try:
+            return max(0.0, float(text))
+        except ValueError:
+            return None
 
     def _sort_key(self, bill: Bill):
         field = self._sort_field or ""
@@ -461,6 +480,7 @@ class MainFrame(wx.Frame):
         ):
             button.Enable(not processing)
         self.search_ctrl.Enable(not processing)
+        self.min_amount_ctrl.Enable(not processing)
         self.mouza_choice.Enable(not processing)
         self.table.Enable(not processing)
         self.gauge.Show(processing)

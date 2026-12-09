@@ -19,6 +19,7 @@ from core.numbers import to_float
 from core.paths import exports_dir
 from core.remission import RemissionResult, calculate_remission
 from core.report_export import export_bills_to_odf, export_bills_to_pdf
+from ui.pdf_options_dialog import PdfOptionsDialog
 
 _PREVIEW_LIMIT = 2000
 
@@ -59,6 +60,9 @@ class RemissionDialog(wx.Dialog):
         self.mouza_choice = wx.Choice(scope_box)
         self.mouza_choice.SetMinSize((260, -1))
         scope_sizer.Add(self.mouza_choice, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
+        scope_sizer.Add(wx.StaticText(scope_box, label="Exclude bills below (PKR):"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.min_amount_ctrl = wx.TextCtrl(scope_box, size=(100, -1))
+        scope_sizer.Add(self.min_amount_ctrl, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 14)
         self.scope_total_label = wx.StaticText(scope_box, label="")
         scope_sizer.Add(self.scope_total_label, 0, wx.ALIGN_CENTER_VERTICAL)
         root.Add(scope_sizer, 0, wx.EXPAND | wx.ALL, 8)
@@ -160,6 +164,7 @@ class RemissionDialog(wx.Dialog):
 
         self.btn_calculate.Bind(wx.EVT_BUTTON, self._on_calculate)
         self.mouza_choice.Bind(wx.EVT_CHOICE, self._on_scope_changed)
+        self.min_amount_ctrl.Bind(wx.EVT_TEXT, self._on_scope_changed)
         self.btn_excel.Bind(wx.EVT_BUTTON, self._on_export_excel)
         self.btn_odf.Bind(wx.EVT_BUTTON, self._on_export_odf)
         self.btn_pdf.Bind(wx.EVT_BUTTON, self._on_export_pdf)
@@ -178,12 +183,20 @@ class RemissionDialog(wx.Dialog):
         self.mouza_choice.SetSelection(0)
         self._update_scope_total()
 
+    def _min_amount(self) -> float | None:
+        try:
+            return _parse_optional_float(self.min_amount_ctrl)
+        except ValueError:
+            return None
+
     def _scoped_bills(self) -> list[Bill]:
         index = self.mouza_choice.GetSelection()
         scope = self._mouza_values[index] if 0 <= index < len(self._mouza_values) else None
-        if scope is None:
-            return self.bills
-        return [b for b in self.bills if (b.mouza or "N/A") == scope]
+        bills = self.bills if scope is None else [b for b in self.bills if (b.mouza or "N/A") == scope]
+        minimum = self._min_amount()
+        if minimum is not None:
+            bills = [b for b in bills if to_float(b.amount) >= minimum]
+        return bills
 
     def _selected_scope_name(self) -> str:
         index = self.mouza_choice.GetSelection()
@@ -327,16 +340,25 @@ class RemissionDialog(wx.Dialog):
     def _on_export_pdf(self, event: wx.CommandEvent) -> None:
         if not self.result or not self.result.selected:
             return
+
+        options_dialog = PdfOptionsDialog(
+            self,
+            title="Abiana Remission Bills",
+            summary_lines=self._summary_lines(self.result),
+            column_labels=("SR", "Mouza", "Consumer Name", "PSID Number", "Khata", "Amount"),
+        )
+        try:
+            if options_dialog.ShowModal() != wx.ID_OK:
+                return
+            options = options_dialog.get_options()
+        finally:
+            options_dialog.Destroy()
+
         path = self._save_path("Export remission bills to PDF", "pdf", "PDF Document (*.pdf)|*.pdf")
         if not path:
             return
         try:
-            export_bills_to_pdf(
-                self.result.selected,
-                path,
-                title="Abiana Remission Bills",
-                summary_lines=self._summary_lines(self.result),
-            )
+            export_bills_to_pdf(self.result.selected, path, options=options)
         except Exception as exc:
             wx.MessageBox(f"PDF export failed:\n{exc}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
             return

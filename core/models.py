@@ -28,6 +28,8 @@ class Bill:
     late: str = "0"
     area: str = ""
     mouza: str = "N/A"
+    year: str = ""
+    season: str = ""
     status: str = "UNPAID"
     pdf_path: str = ""
     page_number: int = 0
@@ -44,6 +46,8 @@ class Bill:
             self.late,
             self.area,
             self.mouza,
+            self.year,
+            self.season,
             self.status,
             self.pdf_path,
             self.page_number,
@@ -62,12 +66,29 @@ class Bill:
             late=row[6] or "0",
             area=row[7] or "",
             mouza=row[8] or "N/A",
-            status=row[9] or "UNPAID",
-            pdf_path=row[10] or "",
-            page_number=int(row[11] or 0),
-            updated_at=row[12] or utc_now_iso(),
+            year=row[9] or "",
+            season=row[10] or "",
+            status=row[11] or "UNPAID",
+            pdf_path=row[12] or "",
+            page_number=int(row[13] or 0),
+            updated_at=row[14] or utc_now_iso(),
         )
 
     def duplicated_psid_key(self) -> str:
         psid = str(self.psid or "").replace(" ", "").strip()
         return "" if psid in ("", "N/A", "-") else psid
+
+
+@dataclass(slots=True)
+class RecoverySnapshot:
+    """Saved recovery totals for one Mouza / year / season scope."""
+
+    id: str
+    mouza: str
+    year: str
+    season: str
+    recovered_amount: float
+    pending_amount: float
+    recovered_count: int
+    pending_count: int
+    created_at: str

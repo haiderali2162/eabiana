@@ -90,5 +90,7 @@ def test_service_uses_filename_as_mouza(tmp_path: Path) -> None:
 def test_service_uses_custom_mouza(tmp_path: Path) -> None:
     pdf = tmp_path / "anything.pdf"
     _build_sample_pdf(pdf)
-    bills = PdfExtractionService().process_pdf(pdf, mouza_name="Edited Mouza")
+    bills = PdfExtractionService().process_pdf(pdf, mouza_name="Edited Mouza", year="2026", season="Kharif")
     assert bills[0].mouza == "Edited Mouza"
+    assert bills[0].year == "2026"
+    assert bills[0].season == "Kharif"

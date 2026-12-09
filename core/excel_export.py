@@ -33,15 +33,19 @@ def export_bills_to_excel(
     output_path: str | Path,
     sheet_name: str = "AbianaData",
     include_area: bool = True,
+    include_status: bool = False,
 ) -> Path:
     """Write bills to ``output_path`` and return the resolved path.
 
     The Mouza Name column is always written, even when the caller hides the
-    Area column.
+    Area column. Year/Season columns are added when the bills carry them.
     """
     bill_list = list(bills)
     if not bill_list:
         raise ValueError("No bills to export")
+
+    include_year = any(b.year for b in bill_list)
+    include_season = any(b.season for b in bill_list)
 
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +66,12 @@ def export_bills_to_excel(
     ]
     if include_area:
         headers.append("Area")
+    if include_year:
+        headers.append("Year")
+    if include_season:
+        headers.append("Season")
+    if include_status:
+        headers.append("Status")
 
     ws.append(headers)
     for cell in ws[1]:
@@ -83,6 +93,12 @@ def export_bills_to_excel(
         ]
         if include_area:
             row.append(bill.area or "")
+        if include_year:
+            row.append(bill.year or "")
+        if include_season:
+            row.append(bill.season or "")
+        if include_status:
+            row.append(bill.status or "UNPAID")
         ws.append(row)
 
         # Keep 17-digit PSIDs as text so Excel never turns them into a number.

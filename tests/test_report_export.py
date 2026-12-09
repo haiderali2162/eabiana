@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+import pymupdf
+
+from core.models import Bill
+from core.report_export import export_bills_to_odf, export_bills_to_pdf
+
+
+def _bills() -> list[Bill]:
+    return [
+        Bill(psid="12345678901234567", khata="12", name="Ali", father="Karim", amount="1500", late="1800", area="2 Acre", mouza="Alpha", year="2026", season="Kharif"),
+        Bill(psid="76543210987654321", khata="13", name="Bilal", father="Rahim", amount="900", late="1000", mouza="Beta", year="2026", season="Rabi"),
+    ]
+
+
+def test_odf_export(tmp_path: Path) -> None:
+    output = tmp_path / "remission.ods"
+    export_bills_to_odf(_bills(), output, sheet_name="Remission")
+    assert output.exists() and output.stat().st_size > 0
+    with zipfile.ZipFile(output) as archive:
+        content = archive.read("content.xml").decode("utf-8")
+    assert "Mouza Name" in content
+    assert "Alpha" in content
+    assert "1500" in content
+
+
+def test_pdf_export(tmp_path: Path) -> None:
+    output = tmp_path / "remission.pdf"
+    export_bills_to_pdf(
+        _bills(),
+        output,
+        title="Abiana Remission Bills",
+        summary_lines=["Target: 2 bills", "Selected: 2 bills"],
+    )
+    assert output.exists() and output.stat().st_size > 0
+    document = pymupdf.open(output)
+    try:
+        text = "\n".join(page.get_text() for page in document)
+    finally:
+        document.close()
+    assert "Abiana Remission Bills" in text
+    assert "Ali" in text
+    assert "Mouza" in text

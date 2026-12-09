@@ -61,6 +61,8 @@ class BillDialog(wx.Dialog):
             source = f"{Path(bill.pdf_path).name} (page {bill.page_number})"
         return [
             ("Mouza Name / موضع", bill.mouza or "N/A"),
+            ("Year", bill.year or "—"),
+            ("Crop Season", bill.season or "—"),
             ("PSID Number", bill.psid or "N/A"),
             ("Khata No / کھاتہ", bill.khata or "N/A"),
             ("Consumer Name / نام", bill.name or "N/A"),

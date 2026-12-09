@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import threading
 from collections import Counter
 from datetime import datetime
@@ -13,36 +12,17 @@ import wx.dataview as dv
 
 from core.excel_export import export_bills_to_excel
 from core.models import Bill, utc_now_iso
+from core.numbers import area_to_marlas, to_float
 from core.paths import exports_dir
 from core.pdf_extractor import PdfExtractionService
 from core.storage import BillRepository
 from ui.bill_dialog import BillDialog
 from ui.mouza_dialog import MouzaDialog
+from ui.recovery_dialog import RecoveryDialog
+from ui.remission_dialog import RemissionDialog
 
 
-_COLUMN_FIELDS = ["__sr__", "mouza", "name", "father", "psid", "khata", "amount", "late", "area"]
-
-
-def _to_float(value: object) -> float:
-    try:
-        return float(str(value or "0").replace(",", "").strip() or 0)
-    except ValueError:
-        return 0.0
-
-
-def _area_to_marlas(value: str) -> float:
-    text = str(value or "")
-    total = 0.0
-    for pattern, factor in (
-        (r"([\d.]+)\s*Acre", 160.0),
-        (r"([\d.]+)\s*Kanal", 20.0),
-        (r"([\d.]+)\s*Marla", 1.0),
-        (r"([\d.]+)\s*Sarsai", 1.0 / 9.0),
-    ):
-        match = re.search(pattern, text, re.IGNORECASE)
-        if match:
-            total += float(match.group(1)) * factor
-    return total
+_COLUMN_FIELDS = ["__sr__", "mouza", "name", "father", "psid", "khata", "amount", "late", "area", "status"]
 
 
 class MainFrame(wx.Frame):
@@ -120,14 +100,19 @@ class MainFrame(wx.Frame):
             ("Area", 120),
         ):
             self.table.AppendTextColumn(label, width=width, mode=dv.DATAVIEW_CELL_EDITABLE)
+        self.table.AppendTextColumn("Status", width=90)
         root.Add(self.table, 1, wx.EXPAND | wx.ALL, 8)
 
         actions = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_view = wx.Button(panel, label="📄 View / Print Bill")
         self.btn_delete = wx.Button(panel, label="❌ Delete Selected")
+        self.btn_remission = wx.Button(panel, label="🧮 Remission Calculator")
+        self.btn_recovery = wx.Button(panel, label="💰 Recovery Calculator")
         self.btn_dedupe = wx.Button(panel, label="Remove Duplicate PSIDs")
         actions.Add(self.btn_view, 0, wx.RIGHT, 6)
         actions.Add(self.btn_delete, 0, wx.RIGHT, 6)
+        actions.Add(self.btn_remission, 0, wx.RIGHT, 6)
+        actions.Add(self.btn_recovery, 0, wx.RIGHT, 6)
         actions.Add(self.btn_dedupe, 0, wx.RIGHT, 6)
         actions.AddStretchSpacer()
         self.count_label = wx.StaticText(panel, label="Showing 0 of 0 bills")
@@ -155,12 +140,17 @@ class MainFrame(wx.Frame):
         self.menu_delete = edit_menu.Append(wx.ID_DELETE, "&Delete Selected\tDel")
         self.menu_clear = edit_menu.Append(wx.ID_CLEAR, "Clear &All")
 
+        tools_menu = wx.Menu()
+        self.menu_remission = tools_menu.Append(wx.ID_ANY, "Remission Calculator...")
+        self.menu_recovery = tools_menu.Append(wx.ID_ANY, "Recovery Calculator...")
+
         help_menu = wx.Menu()
         self.menu_about = help_menu.Append(wx.ID_ABOUT, "&About")
 
         menu_bar = wx.MenuBar()
         menu_bar.Append(file_menu, "&File")
         menu_bar.Append(edit_menu, "&Edit")
+        menu_bar.Append(tools_menu, "&Tools")
         menu_bar.Append(help_menu, "&Help")
         self.SetMenuBar(menu_bar)
 
@@ -186,6 +176,8 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, lambda e: self.Close(), id=wx.ID_EXIT)
         self.Bind(wx.EVT_MENU, self._on_delete_selected, self.menu_delete)
         self.Bind(wx.EVT_MENU, self._on_clear_all, self.menu_clear)
+        self.Bind(wx.EVT_MENU, self._on_remission, self.menu_remission)
+        self.Bind(wx.EVT_MENU, self._on_recovery, self.menu_recovery)
         self.Bind(wx.EVT_MENU, self._on_about, self.menu_about)
 
         self.btn_open.Bind(wx.EVT_BUTTON, self._on_open)
@@ -194,6 +186,8 @@ class MainFrame(wx.Frame):
         self.btn_delete_mouza.Bind(wx.EVT_BUTTON, self._on_delete_mouza)
         self.btn_view.Bind(wx.EVT_BUTTON, self._on_view_bill)
         self.btn_delete.Bind(wx.EVT_BUTTON, self._on_delete_selected)
+        self.btn_remission.Bind(wx.EVT_BUTTON, self._on_remission)
+        self.btn_recovery.Bind(wx.EVT_BUTTON, self._on_recovery)
         self.btn_dedupe.Bind(wx.EVT_BUTTON, self._on_remove_duplicates)
 
         self.search_ctrl.Bind(wx.EVT_TEXT, lambda e: self._apply_filters())
@@ -257,9 +251,9 @@ class MainFrame(wx.Frame):
     def _sort_key(self, bill: Bill):
         field = self._sort_field or ""
         if field in ("amount", "late", "khata"):
-            return _to_float(getattr(bill, field))
+            return to_float(getattr(bill, field))
         if field == "area":
-            return _area_to_marlas(bill.area)
+            return area_to_marlas(bill.area)
         return str(getattr(bill, field, "") or "").lower()
 
     def _populate_table(self) -> None:
@@ -277,13 +271,15 @@ class MainFrame(wx.Frame):
                     bill.amount or "0",
                     bill.late or "0",
                     bill.area or "",
+                    bill.status or "UNPAID",
                 ])
         finally:
             self.table.Thaw()
 
     def _update_stats(self) -> None:
         total = len(self.view_bills)
-        amount = sum(_to_float(b.amount) for b in self.view_bills)
+        amount = sum(to_float(b.amount) for b in self.view_bills)
+        recovered = sum(to_float(b.amount) for b in self.view_bills if (b.status or "").upper() == "PAID")
         seen: set[str] = set()
         duplicates = 0
         for bill in self.view_bills:
@@ -298,7 +294,9 @@ class MainFrame(wx.Frame):
         self.stat_total.SetLabel(f"{total:,}")
         self.stat_dupes.SetLabel(f"{duplicates:,}")
         self.stat_amount.SetLabel(f"PKR {amount:,.0f}")
-        self.count_label.SetLabel(f"Showing {total:,} of {len(self.bills):,} bills")
+        self.count_label.SetLabel(
+            f"Showing {total:,} of {len(self.bills):,} bills  |  Recovered: PKR {recovered:,.0f}"
+        )
 
     # ------------------------------------------------------------------
     # Table editing / sorting / context menu
@@ -377,12 +375,18 @@ class MainFrame(wx.Frame):
             if mouza_dialog.ShowModal() != wx.ID_OK:
                 return
             mouza_values = mouza_dialog.get_values()
+            year = mouza_dialog.get_year()
+            season = mouza_dialog.get_season()
         finally:
             mouza_dialog.Destroy()
 
-        self._start_extraction([(path, mouza_values[path]) for path in paths])
+        self._start_extraction(
+            [(path, mouza_values[path]) for path in paths],
+            year=year,
+            season=season,
+        )
 
-    def _start_extraction(self, items: list[tuple[str, str]]) -> None:
+    def _start_extraction(self, items: list[tuple[str, str]], year: str = "", season: str = "") -> None:
         if self._processing or not items:
             return
         self._processing = True
@@ -390,10 +394,10 @@ class MainFrame(wx.Frame):
         self._set_processing_ui(True)
         self.gauge.SetValue(0)
         self.status_text.SetLabel(f"Extracting {len(items)} PDF file(s)...")
-        worker = threading.Thread(target=self._extraction_worker, args=(items,), daemon=True)
+        worker = threading.Thread(target=self._extraction_worker, args=(items, year, season), daemon=True)
         worker.start()
 
-    def _extraction_worker(self, items: list[tuple[str, str]]) -> None:
+    def _extraction_worker(self, items: list[tuple[str, str]], year: str, season: str) -> None:
         service = PdfExtractionService()
         collected: list[Bill] = []
         errors: list[str] = []
@@ -407,7 +411,7 @@ class MainFrame(wx.Frame):
                     wx.CallAfter(self._on_progress, fi, len(items), fn, page, total)
 
                 try:
-                    collected.extend(service.process_pdf(path, mouza, progress))
+                    collected.extend(service.process_pdf(path, mouza, year, season, progress))
                 except Exception as exc:  # keep processing the remaining PDFs
                     errors.append(f"{file_name}: {exc}")
         finally:
@@ -452,7 +456,8 @@ class MainFrame(wx.Frame):
     def _set_processing_ui(self, processing: bool) -> None:
         for button in (
             self.btn_open, self.btn_export, self.btn_clear,
-            self.btn_delete_mouza, self.btn_view, self.btn_delete, self.btn_dedupe,
+            self.btn_delete_mouza, self.btn_view, self.btn_delete,
+            self.btn_remission, self.btn_recovery, self.btn_dedupe,
         ):
             button.Enable(not processing)
         self.search_ctrl.Enable(not processing)
@@ -592,6 +597,22 @@ class MainFrame(wx.Frame):
         self.bills = keep
         self._refresh_all()
         self.status_text.SetLabel(f"Removed {len(removed):,} duplicate bill(s).")
+
+    def _on_remission(self, event: wx.CommandEvent) -> None:
+        dialog = RemissionDialog(self, self.bills)
+        try:
+            dialog.ShowModal()
+        finally:
+            dialog.Destroy()
+
+    def _on_recovery(self, event: wx.CommandEvent) -> None:
+        dialog = RecoveryDialog(self, self.repo)
+        try:
+            dialog.ShowModal()
+        finally:
+            dialog.Destroy()
+        self.bills = self.repo.load_all()
+        self._refresh_all()
 
     def _on_about(self, event: wx.CommandEvent) -> None:
         wx.MessageBox(

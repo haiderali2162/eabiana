@@ -1,4 +1,4 @@
-"""Portable SQLite persistence for extracted bills."""
+"""Portable SQLite persistence for extracted bills and recovery snapshots."""
 
 from __future__ import annotations
 
@@ -7,11 +7,19 @@ import threading
 from pathlib import Path
 from typing import Iterable
 
-from core.models import Bill, utc_now_iso
+from core.models import Bill, RecoverySnapshot, new_id, utc_now_iso
 from core.paths import portable_data_dir
 
 
-_EDITABLE_COLUMNS = {"psid", "khata", "name", "father", "amount", "late", "area", "mouza", "status", "pdf_path", "page_number"}
+_EDITABLE_COLUMNS = {
+    "psid", "khata", "name", "father", "amount", "late", "area",
+    "mouza", "year", "season", "status", "pdf_path", "page_number",
+}
+
+_BILL_COLUMNS = (
+    "id, psid, khata, name, father, amount, late, area, mouza, year, season, "
+    "status, pdf_path, page_number, updated_at"
+)
 
 
 class BillRepository:
@@ -40,6 +48,8 @@ class BillRepository:
                     late TEXT NOT NULL DEFAULT '0',
                     area TEXT NOT NULL DEFAULT '',
                     mouza TEXT NOT NULL DEFAULT 'N/A',
+                    year TEXT NOT NULL DEFAULT '',
+                    season TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'UNPAID',
                     pdf_path TEXT NOT NULL DEFAULT '',
                     page_number INTEGER NOT NULL DEFAULT 0,
@@ -47,15 +57,42 @@ class BillRepository:
                 )
                 """
             )
+
+            # Migration for databases created by an earlier version.
+            existing = {row[1] for row in self._conn.execute("PRAGMA table_info(bills)")}
+            if "year" not in existing:
+                self._conn.execute("ALTER TABLE bills ADD COLUMN year TEXT NOT NULL DEFAULT ''")
+            if "season" not in existing:
+                self._conn.execute("ALTER TABLE bills ADD COLUMN season TEXT NOT NULL DEFAULT ''")
+
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_bills_mouza ON bills(mouza)")
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_bills_psid ON bills(psid)")
+
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS recovery_snapshots (
+                    id TEXT PRIMARY KEY,
+                    mouza TEXT NOT NULL DEFAULT '',
+                    year TEXT NOT NULL DEFAULT '',
+                    season TEXT NOT NULL DEFAULT '',
+                    recovered_amount REAL NOT NULL DEFAULT 0,
+                    pending_amount REAL NOT NULL DEFAULT 0,
+                    recovered_count INTEGER NOT NULL DEFAULT 0,
+                    pending_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             self._conn.commit()
 
+    # ------------------------------------------------------------------
+    # Bills
+    # ------------------------------------------------------------------
     def load_all(self) -> list[Bill]:
         with self._lock:
             cursor = self._conn.execute(
-                "SELECT id, psid, khata, name, father, amount, late, area, mouza, status, pdf_path, page_number, updated_at "
-                "FROM bills ORDER BY mouza COLLATE NOCASE, name COLLATE NOCASE, id"
+                f"SELECT {_BILL_COLUMNS} FROM bills "
+                "ORDER BY mouza COLLATE NOCASE, name COLLATE NOCASE, id"
             )
             return [Bill.from_db_row(tuple(row)) for row in cursor.fetchall()]
 
@@ -66,13 +103,13 @@ class BillRepository:
         with self._lock:
             self._conn.executemany(
                 """
-                INSERT INTO bills (id, psid, khata, name, father, amount, late, area, mouza, status, pdf_path, page_number, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO bills (id, psid, khata, name, father, amount, late, area, mouza, year, season, status, pdf_path, page_number, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     psid=excluded.psid, khata=excluded.khata, name=excluded.name, father=excluded.father,
                     amount=excluded.amount, late=excluded.late, area=excluded.area, mouza=excluded.mouza,
-                    status=excluded.status, pdf_path=excluded.pdf_path, page_number=excluded.page_number,
-                    updated_at=excluded.updated_at
+                    year=excluded.year, season=excluded.season, status=excluded.status,
+                    pdf_path=excluded.pdf_path, page_number=excluded.page_number, updated_at=excluded.updated_at
                 """,
                 rows,
             )
@@ -88,6 +125,20 @@ class BillRepository:
                 (value, utc_now_iso(), bill_id),
             )
             self._conn.commit()
+
+    def set_status_many(self, bill_ids: Iterable[str], status: str) -> int:
+        normalized = str(status).upper()
+        updated_at = utc_now_iso()
+        rows = [(normalized, updated_at, str(bill_id)) for bill_id in bill_ids]
+        if not rows:
+            return 0
+        with self._lock:
+            self._conn.executemany(
+                "UPDATE bills SET status=?, updated_at=? WHERE id=?",
+                rows,
+            )
+            self._conn.commit()
+        return len(rows)
 
     def delete(self, bill_id: str) -> None:
         with self._lock:
@@ -112,6 +163,62 @@ class BillRepository:
         with self._lock:
             self._conn.execute("DELETE FROM bills")
             self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Recovery snapshots
+    # ------------------------------------------------------------------
+    def save_recovery_snapshot(
+        self,
+        mouza: str,
+        year: str,
+        season: str,
+        recovered_amount: float,
+        pending_amount: float,
+        recovered_count: int,
+        pending_count: int,
+    ) -> RecoverySnapshot:
+        snapshot = RecoverySnapshot(
+            id=new_id(),
+            mouza=mouza or "",
+            year=year or "",
+            season=season or "",
+            recovered_amount=float(recovered_amount),
+            pending_amount=float(pending_amount),
+            recovered_count=int(recovered_count),
+            pending_count=int(pending_count),
+            created_at=utc_now_iso(),
+        )
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO recovery_snapshots
+                    (id, mouza, year, season, recovered_amount, pending_amount, recovered_count, pending_count, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot.id, snapshot.mouza, snapshot.year, snapshot.season,
+                    snapshot.recovered_amount, snapshot.pending_amount,
+                    snapshot.recovered_count, snapshot.pending_count, snapshot.created_at,
+                ),
+            )
+            self._conn.commit()
+        return snapshot
+
+    def load_recovery_snapshots(self) -> list[RecoverySnapshot]:
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT id, mouza, year, season, recovered_amount, pending_amount, recovered_count, pending_count, created_at "
+                "FROM recovery_snapshots ORDER BY created_at DESC"
+            )
+            return [
+                RecoverySnapshot(
+                    id=row[0], mouza=row[1] or "", year=row[2] or "", season=row[3] or "",
+                    recovered_amount=float(row[4] or 0), pending_amount=float(row[5] or 0),
+                    recovered_count=int(row[6] or 0), pending_count=int(row[7] or 0),
+                    created_at=row[8] or "",
+                )
+                for row in cursor.fetchall()
+            ]
 
     def close(self) -> None:
         with self._lock:

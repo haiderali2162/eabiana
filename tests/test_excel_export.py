@@ -25,3 +25,21 @@ def test_excel_export_always_contains_mouza_column(tmp_path: Path) -> None:
     assert ws.cell(row=3, column=2).value == "Beta"
     assert ws.cell(row=2, column=5).value == "12345678901234567"
     assert ws.cell(row=2, column=5).number_format == "@"
+
+
+def test_excel_export_adds_year_season_and_status_when_present(tmp_path: Path) -> None:
+    bills = [
+        Bill(psid="12345678901234567", khata="12", name="Ali", amount="1500", mouza="Alpha", year="2026", season="Kharif", status="PAID"),
+    ]
+    output = tmp_path / "season.xlsx"
+    export_bills_to_excel(bills, output, include_area=False, include_status=True)
+
+    ws = load_workbook(output).active
+    headers = [cell.value for cell in ws[1]]
+    assert headers == [
+        "SR", "Mouza Name", "Consumer Name", "Father Name", "PSID Number",
+        "Khata No", "Within Due", "After Due", "Year", "Season", "Status",
+    ]
+    assert ws.cell(row=2, column=9).value == "2026"
+    assert ws.cell(row=2, column=10).value == "Kharif"
+    assert ws.cell(row=2, column=11).value == "PAID"

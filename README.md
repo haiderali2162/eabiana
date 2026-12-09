@@ -7,14 +7,23 @@ offline: no login, no Firebase, no internet connection.
 
 - Select **multiple PDF files** at once (file picker).
 - Every PDF file name is used as its **Mouza name** by default.
-- The Mouza name can be edited **before extraction** (per file) and **after
-  extraction** directly in the bills table.
+- The Mouza name can be edited **before extraction** (per file, with a
+  dedicated field for the selected file and a "Apply to All" option) and
+  **after extraction** directly in the bills table.
+- Optional **Year** and **Crop Season** (Kharif / Rabi) are stored with every
+  imported bill, so data is kept Mouza, year and season wise.
 - Extracts PSID, Consumer Name, Father Name, Khata No, Within Due, After Due
   and Area from every page.
 - Search, Mouza filter, sortable columns and editable table cells.
 - Live dashboard: total bills, duplicate PSIDs and total collection.
 - **Excel export always contains a `Mouza Name` column.**
 - View / print a consumer bill.
+- **Remission Calculator**: calculate remission for one Mouza or all saved
+  bills. Goals can be an amount and/or percentage, and a bill count and/or
+  bill percentage. Results can be exported to **Excel, ODF or PDF**.
+- **Recovery Calculator**: filter saved bills by Mouza / year / crop season,
+  mark bills as collected (PAID) or pending (UNPAID), see recovered and
+  pending amounts, save the calculation in SQLite and export it to Excel.
 - All data is stored locally in `data/abiana_bills.sqlite3` next to the app.
 
 ## Requirements
@@ -53,15 +62,20 @@ temporary PyInstaller extraction folder.
 ```
 main.py                 entry point
 core/                   headless business logic (no wx imports)
-  models.py             Bill dataclass
+  models.py             Bill / RecoverySnapshot dataclasses
   pdf_extractor.py      PyMuPDF extraction engine (port of js/extractor.js)
-  storage.py            SQLite repository
+  storage.py            SQLite repository (bills + recovery snapshots)
   excel_export.py       Excel export with Mouza Name column
+  report_export.py      ODF and PDF exports
+  remission.py          approximate remission subset selection
+  numbers.py            numeric / area parsing helpers
   paths.py              portable resource/data paths
 ui/                     wxPython views
   main_frame.py         main window
-  mouza_dialog.py       per-file Mouza name editor
+  mouza_dialog.py       per-file Mouza name editor + year/season
   bill_dialog.py        bill preview / print dialog
+  remission_dialog.py   remission calculator + Excel/ODF/PDF export
+  recovery_dialog.py    recovery calculator + saved calculations
 tests/                  pytest tests for the core layer
 AbianaPro.spec          PyInstaller single-file build
 ```

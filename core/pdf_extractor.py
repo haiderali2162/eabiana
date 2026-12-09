@@ -342,6 +342,8 @@ class PdfExtractionService:
         self,
         pdf_path: str | Path,
         mouza_name: str = "",
+        year: str = "",
+        season: str = "",
         progress: ProgressCallback | None = None,
     ) -> list[Bill]:
         path = Path(pdf_path)
@@ -370,6 +372,8 @@ class PdfExtractionService:
                     engine = ExtractionEngine(items)
                     bill = engine.parse()
                     bill.mouza = effective_mouza
+                    bill.year = _squash(year)
+                    bill.season = _squash(season)
                     bill.pdf_path = resolved
                     bill.page_number = page_index + 1
                     bills.append(bill)

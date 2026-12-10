@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -34,6 +34,7 @@ def export_bills_to_excel(
     sheet_name: str = "AbianaData",
     include_area: bool = True,
     include_status: bool = False,
+    progress: Callable[[int, int], None] | None = None,
 ) -> Path:
     """Write bills to ``output_path`` and return the resolved path.
 
@@ -80,6 +81,9 @@ def export_bills_to_excel(
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
         cell.border = _THIN_BORDER
 
+    if progress is not None:
+        progress(0, len(bill_list))
+
     for index, bill in enumerate(bill_list, start=1):
         row = [
             index,
@@ -109,6 +113,9 @@ def export_bills_to_excel(
             cell.border = _THIN_BORDER
             cell.alignment = Alignment(vertical="center")
 
+        if progress is not None and (index % 25 == 0 or index == len(bill_list)):
+            progress(index, len(bill_list))
+
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = ws.dimensions
 
@@ -117,4 +124,6 @@ def export_bills_to_excel(
         ws.column_dimensions[get_column_letter(col_index)].width = widths.get(col_index, 14)
 
     wb.save(path)
+    if progress is not None:
+        progress(len(bill_list), len(bill_list))
     return path.resolve()

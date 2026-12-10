@@ -19,9 +19,12 @@ from core.storage import BillRepository
 from core.version import APP_TITLE, APP_VERSION
 from ui.bill_dialog import BillDialog
 from ui.mouza_dialog import MouzaDialog
+from ui.manual_dialog import ManualDialog
+from ui.pdf_preview_dialog import PdfPreviewDialog
 from ui.progress import run_with_progress
 from ui.recovery_dialog import RecoveryDialog
 from ui.remission_dialog import RemissionDialog
+from ui.scroll_guard import install_scroll_guard
 
 
 _COLUMN_FIELDS = ["__sr__", "mouza", "name", "father", "psid", "khata", "amount", "late", "area", "status"]
@@ -148,10 +151,14 @@ class MainFrame(wx.Frame):
         self.menu_clear = edit_menu.Append(wx.ID_CLEAR, "Clear &All")
 
         tools_menu = wx.Menu()
+        self.menu_preview_pdf = tools_menu.Append(wx.ID_ANY, "Preview PDF...")
+        tools_menu.AppendSeparator()
         self.menu_remission = tools_menu.Append(wx.ID_ANY, "Remission Calculator...")
         self.menu_recovery = tools_menu.Append(wx.ID_ANY, "Recovery Calculator...")
 
         help_menu = wx.Menu()
+        self.menu_manual = help_menu.Append(wx.ID_ANY, "User &Guide\tF1")
+        help_menu.AppendSeparator()
         self.menu_about = help_menu.Append(wx.ID_ABOUT, "&About")
 
         menu_bar = wx.MenuBar()
@@ -185,6 +192,8 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self._on_clear_all, self.menu_clear)
         self.Bind(wx.EVT_MENU, self._on_remission, self.menu_remission)
         self.Bind(wx.EVT_MENU, self._on_recovery, self.menu_recovery)
+        self.Bind(wx.EVT_MENU, self._on_preview_pdf, self.menu_preview_pdf)
+        self.Bind(wx.EVT_MENU, self._on_manual, self.menu_manual)
         self.Bind(wx.EVT_MENU, self._on_about, self.menu_about)
 
         self.btn_open.Bind(wx.EVT_BUTTON, self._on_open)
@@ -203,6 +212,7 @@ class MainFrame(wx.Frame):
         self.table.Bind(dv.EVT_DATAVIEW_ITEM_VALUE_CHANGED, self._on_value_changed)
         self.table.Bind(dv.EVT_DATAVIEW_COLUMN_HEADER_CLICK, self._on_header_click)
         self.table.Bind(dv.EVT_DATAVIEW_ITEM_CONTEXT_MENU, self._on_context_menu)
+        install_scroll_guard(self.table)
 
         self.Bind(wx.EVT_CLOSE, self._on_close)
 
@@ -510,8 +520,11 @@ class MainFrame(wx.Frame):
                 return
             output_path = dialog.GetPath()
 
-        def task():
-            return export_bills_to_excel(self.view_bills, output_path, sheet_name=mouza, include_area=True)
+        def task(progress):
+            return export_bills_to_excel(
+                self.view_bills, output_path, sheet_name=mouza,
+                include_area=True, progress=progress,
+            )
 
         def done(saved, error):
             if error is not None:
@@ -639,15 +652,45 @@ class MainFrame(wx.Frame):
         self.bills = self.repo.load_all()
         self._refresh_all()
 
+    def _on_preview_pdf(self, event: wx.CommandEvent) -> None:
+        with wx.FileDialog(
+            self,
+            "Open a PDF to preview",
+            wildcard="PDF files (*.pdf)|*.pdf",
+            style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST,
+        ) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            path = dialog.GetPath()
+        try:
+            preview = PdfPreviewDialog(self, path, title=f"PDF Preview - {Path(path).name}")
+        except Exception as exc:
+            wx.MessageBox(f"Could not open PDF:\n{exc}", "PDF Preview", wx.OK | wx.ICON_ERROR, parent=self)
+            return
+        try:
+            preview.ShowModal()
+        finally:
+            preview.Destroy()
+
     def _on_about(self, event: wx.CommandEvent) -> None:
         wx.MessageBox(
             f"Abiana Pro - Offline Desktop Edition v{APP_VERSION}\n\n"
             "Punjab Abiana PDF extractor built with wxPython.\n"
-            "All data stays on this computer. No login, no internet connection required.",
+            "All data stays on this computer. No login, no internet connection required.\n\n"
+            "Developed by: Haider Ali\n"
+            "E-Mail: haider.ali2162@yahoo.com | nhdeveloper1@gmail.com\n"
+            "Phone: +92300-6593188",
             "About Abiana Pro",
             wx.OK | wx.ICON_INFORMATION,
             parent=self,
         )
+
+    def _on_manual(self, event: wx.CommandEvent) -> None:
+        dialog = ManualDialog(self)
+        try:
+            dialog.ShowModal()
+        finally:
+            dialog.Destroy()
 
     # ------------------------------------------------------------------
     # Close

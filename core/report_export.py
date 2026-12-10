@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 import pymupdf
 from odf.opendocument import OpenDocumentSpreadsheet
@@ -12,6 +13,7 @@ from odf.style import Style, TextProperties
 from odf.table import Table, TableCell, TableRow
 from odf.text import P
 
+from core.fonts import resolve_font_file
 from core.models import Bill
 from core.numbers import to_float
 
@@ -41,6 +43,7 @@ def export_bills_to_odf(
     bills: Iterable[Bill],
     output_path: str | Path,
     sheet_name: str = "Remission",
+    progress: ExportProgress | None = None,
 ) -> Path:
     bill_list = list(bills)
     if not bill_list:
@@ -62,6 +65,9 @@ def export_bills_to_odf(
         header_row.addElement(cell)
     table.addElement(header_row)
 
+    if progress is not None:
+        progress(0, len(bill_list))
+
     for index, bill in enumerate(bill_list, start=1):
         row = TableRow()
         for value in _row_values(index, bill):
@@ -69,6 +75,8 @@ def export_bills_to_odf(
             cell.addElement(P(text=value))
             row.addElement(cell)
         table.addElement(row)
+        if progress is not None and (index % 25 == 0 or index == len(bill_list)):
+            progress(index, len(bill_list))
 
     total_row = TableRow()
     total_cell = TableCell(valuetype="string", numbercolumnsspanned=8, stylename=header_style)
@@ -81,6 +89,8 @@ def export_bills_to_odf(
 
     document.spreadsheet.addElement(table)
     document.save(str(path))
+    if progress is not None:
+        progress(len(bill_list), len(bill_list))
     return path.resolve()
 
 
@@ -111,6 +121,8 @@ _DEFAULT_COLUMN_LABELS: tuple[str, ...] = tuple(PDF_COLUMN_LABELS[k] for k in _D
 
 PDF_FONT_FAMILIES = ("Helvetica", "Times New Roman", "Courier New")
 
+ExportProgress = Callable[[int, int], None]
+
 
 @dataclass(slots=True)
 class PdfExportOptions:
@@ -126,15 +138,26 @@ class PdfExportOptions:
     footer_note: str = ""
     show_page_numbers: bool = True
     landscape: bool = False
-    heading_font: str = "Helvetica"
+    title_font: str = "Helvetica"
+    header_font: str = "Helvetica"
     body_font: str = "Helvetica"
-    heading_font_size: float = 14.0
+    title_font_size: float = 14.0
+    header_font_size: float = 9.0
     body_font_size: float = 8.0
+    title_on_all_pages: bool = False
+    table_header_on_all_pages: bool = True
 
 
-def _pdf_safe(text: object) -> str:
-    """The built-in PDF fonts only support Latin text; replace other glyphs."""
-    return str(text or "").encode("latin-1", "replace").decode("latin-1")
+@dataclass(slots=True)
+class _FontSpec:
+    name: str
+    file: Path | None
+    face: pymupdf.Font | None
+
+    def measure(self, text: str, size: float) -> float:
+        if self.face is not None:
+            return self.face.text_length(text, size)
+        return pymupdf.get_text_length(text, fontname=self.name, fontsize=size)
 
 
 def _font_pair(family: str) -> tuple[str, str]:
@@ -146,11 +169,36 @@ def _font_pair(family: str) -> tuple[str, str]:
     return mapping.get(family, mapping["Helvetica"])
 
 
-def _fit(text: object, width: float, size: float, fontname: str) -> str:
-    value = _pdf_safe(text)
-    if pymupdf.get_text_length(value, fontname=fontname, fontsize=size) <= width:
+def _font_spec(family: str, bold: bool) -> _FontSpec:
+    file = resolve_font_file(family, bold) or resolve_font_file(family, False)
+    if file is not None:
+        name = "F" + hashlib.md5(str(file).encode("utf-8")).hexdigest()[:10]
+        try:
+            face = pymupdf.Font(fontfile=str(file))
+        except Exception:
+            face = None
+        return _FontSpec(name=name, file=file, face=face)
+    normal, bold_name = _font_pair(family)
+    name = bold_name if bold else normal
+    try:
+        face = pymupdf.Font(fontname=name)
+    except Exception:
+        face = None
+    return _FontSpec(name=name, file=None, face=face)
+
+
+def _clean_text(text: object, spec: _FontSpec) -> str:
+    value = str(text or "")
+    if spec.file is None:
+        return value.encode("latin-1", "replace").decode("latin-1")
+    return value
+
+
+def _fit(text: object, width: float, size: float, spec: _FontSpec) -> str:
+    value = _clean_text(text, spec)
+    if spec.measure(value, size) <= width:
         return value
-    while value and pymupdf.get_text_length(value + "...", fontname=fontname, fontsize=size) > width:
+    while value and spec.measure(value + "...", size) > width:
         value = value[:-1]
     return value + "..."
 
@@ -168,6 +216,7 @@ def export_bills_to_pdf(
     bills: Iterable[Bill],
     output_path: str | Path,
     options: PdfExportOptions | None = None,
+    progress: ExportProgress | None = None,
 ) -> Path:
     opts = options or PdfExportOptions()
     bill_list = list(bills)
@@ -192,13 +241,16 @@ def export_bills_to_pdf(
     weight_total = sum(raw_weights) or 1.0
     widths = [usable * weight / weight_total for weight in raw_weights]
 
-    body_font, body_bold = _font_pair(opts.body_font)
-    heading_font, heading_bold = _font_pair(opts.heading_font)
-    body_size = min(14.0, max(5.0, float(opts.body_font_size or 8.0)))
-    heading_size = min(30.0, max(8.0, float(opts.heading_font_size or 14.0)))
-    row_h = max(12.0, body_size * 1.9)
+    title_spec = _font_spec(opts.title_font, bold=True)
+    header_spec = _font_spec(opts.header_font, bold=True)
+    body_spec = _font_spec(opts.body_font, bold=False)
+    body_bold_spec = _font_spec(opts.body_font, bold=True)
+
+    title_size = min(40.0, max(8.0, float(opts.title_font_size or 14.0)))
+    header_size = min(24.0, max(5.0, float(opts.header_font_size or 9.0)))
+    body_size = min(18.0, max(5.0, float(opts.body_font_size or 8.0)))
+    row_h = max(10.0, body_size * 1.9)
     summary_size = body_size + 0.5
-    header_size = body_size + 1
     total_size = body_size + 2
     page_size = max(6.0, body_size - 1)
 
@@ -206,41 +258,58 @@ def export_bills_to_pdf(
 
     def new_page(first: bool) -> tuple[pymupdf.Page, float]:
         page = document.new_page(width=page_w, height=page_h)
-        y = margin + heading_size
-        page.insert_text(
-            (margin, y),
-            _fit(opts.title or "Abiana Bills", usable, heading_size, heading_bold),
-            fontsize=heading_size,
-            fontname=heading_bold,
-        )
-        y += heading_size + 6
+        registered: set[str] = set()
+        for spec in (title_spec, header_spec, body_spec, body_bold_spec):
+            if spec.file is not None and spec.name not in registered:
+                try:
+                    page.insert_font(fontname=spec.name, fontfile=str(spec.file))
+                except Exception:
+                    pass
+                registered.add(spec.name)
+
+        y = margin
+        if first or opts.title_on_all_pages:
+            y += title_size
+            page.insert_text(
+                (margin, y),
+                _fit(opts.title or "Abiana Bills", usable, title_size, title_spec),
+                fontsize=title_size,
+                fontname=title_spec.name,
+            )
+            y += title_size + 6
 
         if first and opts.show_summary:
             for line in opts.summary_lines:
                 if not str(line).strip():
                     continue
-                page.insert_text((margin, y), _pdf_safe(line), fontsize=summary_size, fontname=body_font)
+                page.insert_text((margin, y), _clean_text(line, body_spec), fontsize=summary_size, fontname=body_spec.name)
                 y += summary_size + 4
             y += 2
 
-        y += 4
-        page.draw_line(pymupdf.Point(margin, y), pymupdf.Point(page_w - margin, y))
-        y += summary_size + 6
+        if first or opts.table_header_on_all_pages:
+            y += 4
+            page.draw_line(pymupdf.Point(margin, y), pymupdf.Point(page_w - margin, y))
+            y += max(header_size, summary_size) + 6
 
-        x = margin
-        for label, width in zip(labels, widths):
-            page.insert_text(
-                (x, y),
-                _fit(label, width - 4, header_size, body_bold),
-                fontsize=header_size,
-                fontname=body_bold,
-            )
-            x += width
-        y += 5
-        page.draw_line(pymupdf.Point(margin, y), pymupdf.Point(page_w - margin, y))
+            x = margin
+            for label, width in zip(labels, widths):
+                page.insert_text(
+                    (x, y),
+                    _fit(label, width - 4, header_size, header_spec),
+                    fontsize=header_size,
+                    fontname=header_spec.name,
+                )
+                x += width
+            y += 5
+            page.draw_line(pymupdf.Point(margin, y), pymupdf.Point(page_w - margin, y))
+            y += max(2.0, header_size * 0.4)
+        else:
+            y += 6
         return page, y + row_h
 
     page, y = new_page(True)
+    if progress is not None:
+        progress(0, len(bill_list))
 
     for index, bill in enumerate(bill_list, start=1):
         if y > page_h - margin - row_h:
@@ -251,13 +320,15 @@ def export_bills_to_pdf(
             value = _cell_value(key, index, bill)
             page.insert_text(
                 (x, y),
-                _fit(value, width - 4, body_size, body_font),
+                _fit(value, width - 4, body_size, body_spec),
                 fontsize=body_size,
-                fontname=body_font,
+                fontname=body_spec.name,
             )
             x += width
         page.draw_line(pymupdf.Point(margin, y + 3), pymupdf.Point(page_w - margin, y + 3))
         y += row_h
+        if progress is not None and (index % 25 == 0 or index == len(bill_list)):
+            progress(index, len(bill_list))
 
     if opts.show_totals:
         if y > page_h - margin - (row_h * 3):
@@ -269,38 +340,40 @@ def export_bills_to_pdf(
         total_label = opts.total_label or "Total"
         page.insert_text(
             (margin, y),
-            _pdf_safe(f"{total_label}: {len(bill_list):,} bills"),
+            _clean_text(f"{total_label}: {len(bill_list):,} bills", body_bold_spec),
             fontsize=total_size,
-            fontname=body_bold,
+            fontname=body_bold_spec.name,
         )
         amount_text = f"{total_amount:,.0f}"
-        amount_width = pymupdf.get_text_length(amount_text, fontname=body_bold, fontsize=total_size)
+        amount_width = body_bold_spec.measure(amount_text, total_size)
         page.insert_text(
             (page_w - margin - amount_width, y),
             amount_text,
             fontsize=total_size,
-            fontname=body_bold,
+            fontname=body_bold_spec.name,
         )
 
     if opts.footer_note:
         page.insert_text(
             (margin, page_h - margin - 6),
-            _pdf_safe(opts.footer_note),
+            _clean_text(opts.footer_note, body_spec),
             fontsize=body_size,
-            fontname=body_font,
+            fontname=body_spec.name,
         )
 
     if opts.show_page_numbers:
         for page_index, pdf_page in enumerate(document, start=1):
             text = f"Page {page_index}/{document.page_count}"
-            text_width = pymupdf.get_text_length(text, fontname=body_font, fontsize=page_size)
+            text_width = body_spec.measure(text, page_size)
             pdf_page.insert_text(
                 (page_w - margin - text_width, page_h - 18),
                 text,
                 fontsize=page_size,
-                fontname=body_font,
+                fontname=body_spec.name,
             )
 
     document.save(str(path))
     document.close()
+    if progress is not None:
+        progress(len(bill_list), len(bill_list))
     return path.resolve()

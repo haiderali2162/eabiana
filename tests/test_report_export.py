@@ -18,7 +18,9 @@ def _bills() -> list[Bill]:
 
 def test_odf_export(tmp_path: Path) -> None:
     output = tmp_path / "remission.ods"
-    export_bills_to_odf(_bills(), output, sheet_name="Remission")
+    progress: list[tuple[int, int]] = []
+    export_bills_to_odf(_bills(), output, sheet_name="Remission", progress=lambda c, t: progress.append((c, t)))
+    assert progress[-1] == (2, 2)
     assert output.exists() and output.stat().st_size > 0
     with zipfile.ZipFile(output) as archive:
         content = archive.read("content.xml").decode("utf-8")
@@ -61,10 +63,14 @@ def test_pdf_export_custom_options(tmp_path: Path) -> None:
         footer_note="Prepared by test",
         show_page_numbers=False,
         landscape=True,
-        heading_font="Times New Roman",
+        title_font="Times New Roman",
+        header_font="Times New Roman",
         body_font="Courier New",
-        heading_font_size=18,
+        title_font_size=18,
+        header_font_size=11,
         body_font_size=10,
+        title_on_all_pages=True,
+        table_header_on_all_pages=False,
     )
     export_bills_to_pdf(_bills(), output, options=options)
 
@@ -72,7 +78,7 @@ def test_pdf_export_custom_options(tmp_path: Path) -> None:
     try:
         page = document.load_page(0)
         landscape = page.rect.width > page.rect.height
-        text = "\n".join(p.get_text() for p in document)
+        text = "\n".join(p.get_text() for p in document).replace("\xa0", " ")
     finally:
         document.close()
 
@@ -83,3 +89,49 @@ def test_pdf_export_custom_options(tmp_path: Path) -> None:
     assert "Prepared by test" in text
     assert "Page 1" not in text
     assert "Total" not in text
+
+
+def _many_bills(count: int = 120) -> list[Bill]:
+    return [
+        Bill(psid=f"{i:017d}", khata=str(i), name=f"Name{i}", father="Father", amount="100", mouza="Alpha")
+        for i in range(count)
+    ]
+
+
+def test_pdf_page_repeat_options_and_progress(tmp_path: Path) -> None:
+    output = tmp_path / "repeat.pdf"
+    progress: list[tuple[int, int]] = []
+    export_bills_to_pdf(
+        _many_bills(),
+        output,
+        options=PdfExportOptions(title="Repeat Title", title_on_all_pages=True, table_header_on_all_pages=False),
+        progress=lambda current, total: progress.append((current, total)),
+    )
+
+    document = pymupdf.open(output)
+    try:
+        pages = [page.get_text() for page in document]
+    finally:
+        document.close()
+
+    assert len(pages) >= 2
+    assert "Repeat Title" in pages[0]
+    assert "Repeat Title" in pages[1]
+    assert "Mouza" in pages[0]
+    assert "Mouza" not in pages[1]
+    assert progress[-1] == (120, 120)
+
+    output2 = tmp_path / "repeat2.pdf"
+    export_bills_to_pdf(
+        _many_bills(),
+        output2,
+        options=PdfExportOptions(title="Only First Page", title_on_all_pages=False, table_header_on_all_pages=True),
+    )
+    document = pymupdf.open(output2)
+    try:
+        pages2 = [page.get_text() for page in document]
+    finally:
+        document.close()
+    assert "Only First Page" in pages2[0]
+    assert "Only First Page" not in pages2[1]
+    assert "Mouza" in pages2[1]

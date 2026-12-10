@@ -14,7 +14,9 @@ def test_excel_export_always_contains_mouza_column(tmp_path: Path) -> None:
         Bill(psid="76543210987654321", khata="13", name="Bilal", father="Rahim", amount="900", late="1000", area="", mouza="Beta"),
     ]
     output = tmp_path / "bills.xlsx"
-    export_bills_to_excel(bills, output, sheet_name="All_Mouzas", include_area=False)
+    progress: list[tuple[int, int]] = []
+    export_bills_to_excel(bills, output, sheet_name="All_Mouzas", include_area=False, progress=lambda c, t: progress.append((c, t)))
+    assert progress[-1] == (2, 2)
 
     wb = load_workbook(output)
     ws = wb.active

@@ -318,8 +318,11 @@ class RecoveryDialog(wx.Dialog):
 
         selected = list(scope)
 
-        def task():
-            return export_bills_to_excel(selected, path, sheet_name=mouza, include_area=True, include_status=True)
+        def task(progress):
+            return export_bills_to_excel(
+                selected, path, sheet_name=mouza,
+                include_area=True, include_status=True, progress=progress,
+            )
 
         def done(result, error):
             if error is not None:

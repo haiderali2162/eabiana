@@ -9,7 +9,10 @@ the result can be exported to Excel, ODF or PDF.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from datetime import datetime
+from pathlib import Path
 
 import wx
 import wx.dataview as dv
@@ -19,10 +22,11 @@ from core.models import Bill
 from core.numbers import to_float
 from core.paths import exports_dir
 from core.remission import MouzaLimit, RemissionResult, calculate_remission
-from core.report_export import export_bills_to_odf, export_bills_to_pdf
+from core.report_export import PdfExportOptions, export_bills_to_odf, export_bills_to_pdf
 from core.storage import BillRepository
 from ui.mouza_limits_dialog import MouzaLimitsDialog
 from ui.pdf_options_dialog import PdfOptionsDialog
+from ui.pdf_preview_dialog import PdfPreviewDialog
 from ui.progress import run_with_progress
 from ui.saved_remission_dialog import SavedRemissionDialog
 
@@ -460,8 +464,8 @@ class RemissionDialog(wx.Dialog):
         selected = list(self.result.selected)
         scope = self._selected_scope_name()
 
-        def task():
-            return export_bills_to_excel(selected, path, sheet_name=scope)
+        def task(progress):
+            return export_bills_to_excel(selected, path, sheet_name=scope, progress=progress)
 
         def done(result, error):
             if error is not None:
@@ -480,8 +484,8 @@ class RemissionDialog(wx.Dialog):
         selected = list(self.result.selected)
         scope = self._selected_scope_name()
 
-        def task():
-            return export_bills_to_odf(selected, path, sheet_name=scope)
+        def task(progress):
+            return export_bills_to_odf(selected, path, sheet_name=scope, progress=progress)
 
         def done(result, error):
             if error is not None:
@@ -499,6 +503,7 @@ class RemissionDialog(wx.Dialog):
             self,
             title="Abiana Remission Bills",
             summary_lines=self._summary_lines(self.result),
+            preview_callback=self._preview_pdf_options,
         )
         try:
             if options_dialog.ShowModal() != wx.ID_OK:
@@ -507,18 +512,65 @@ class RemissionDialog(wx.Dialog):
         finally:
             options_dialog.Destroy()
 
-        path = self._save_path("Export remission bills to PDF", "pdf", "PDF Document (*.pdf)|*.pdf")
-        if not path:
-            return
-        selected = list(self.result.selected)
+        fd, temp_name = tempfile.mkstemp(prefix="abiana_preview_", suffix=".pdf", dir=str(exports_dir()))
+        os.close(fd)
+        temp_path = Path(temp_name)
+        temp_path.unlink(missing_ok=True)
 
-        def task():
-            return export_bills_to_pdf(selected, path, options=options)
+        selected = list(self.result.selected)
+        default_name = self._default_name("pdf")
+
+        def task(progress):
+            return export_bills_to_pdf(selected, temp_path, options=options, progress=progress)
 
         def done(result, error):
             if error is not None:
                 wx.MessageBox(f"PDF export failed:\n{error}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+                temp_path.unlink(missing_ok=True)
                 return
-            wx.MessageBox(f"PDF file saved:\n{path}", "Export Complete", wx.OK | wx.ICON_INFORMATION, parent=self)
+            try:
+                preview = PdfPreviewDialog(
+                    self,
+                    temp_path,
+                    title="PDF Preview - Remission Bills",
+                    allow_save=True,
+                    default_save_name=default_name,
+                )
+                try:
+                    preview.ShowModal()
+                finally:
+                    preview.Destroy()
+            finally:
+                temp_path.unlink(missing_ok=True)
 
-        run_with_progress(self, "Exporting PDF", "Writing remission bills to PDF...", task, done)
+        run_with_progress(self, "Exporting PDF", "Building PDF preview...", task, done)
+
+    def _preview_pdf_options(self, options: PdfExportOptions, parent: wx.Window) -> None:
+        """Preview the PDF from inside the options dialog, before saving."""
+        if not self.result or not self.result.selected:
+            return
+
+        fd, temp_name = tempfile.mkstemp(prefix="abiana_preview_", suffix=".pdf", dir=str(exports_dir()))
+        os.close(fd)
+        temp_path = Path(temp_name)
+        temp_path.unlink(missing_ok=True)
+        selected = list(self.result.selected)
+
+        def task(progress):
+            return export_bills_to_pdf(selected, temp_path, options=options, progress=progress)
+
+        def done(result, error):
+            if error is not None:
+                wx.MessageBox(f"PDF preview failed:\n{error}", "Preview Error", wx.OK | wx.ICON_ERROR, parent=parent)
+                temp_path.unlink(missing_ok=True)
+                return
+            try:
+                preview = PdfPreviewDialog(parent, temp_path, title="PDF Preview", allow_save=False)
+                try:
+                    preview.ShowModal()
+                finally:
+                    preview.Destroy()
+            finally:
+                temp_path.unlink(missing_ok=True)
+
+        run_with_progress(parent, "Building Preview", "Generating PDF preview...", task, done)

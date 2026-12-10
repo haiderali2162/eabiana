@@ -3,7 +3,7 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
-Current version: **1.3.0**
+Current version: **1.4.1**
 
 ## Features
 
@@ -29,8 +29,16 @@ Current version: **1.3.0**
 - **Customisable PDF report**: choose which columns to print (Mouza, Consumer
   Name, Father Name, PSID, Khata, Within Due, After Due, Area, Year, Season,
   Status), edit every column heading, the title, details block, totals label
-  and footer, and set separate font family/size for the heading and the body.
-  Portrait or landscape.
+  and footer. Separate font family/size for the title, table header and body.
+  Choose whether the title and table header repeat on every page or only the
+  first page. Portrait or landscape.
+- **PDF preview** before saving any remission PDF (a Preview button is also
+  available inside the export options dialog), plus a general
+  Tools -> Preview PDF for any PDF file. The preview supports page navigation
+  and "go to page".
+- **Export progress in %** for Excel, ODF and PDF exports.
+- All installed Windows fonts are available in the PDF font selectors.
+- **In-app User Guide** (Help -> User Guide, F1) with full-text search.
 - **Recovery Calculator**: filter saved bills by Mouza / year / crop season /
   minimum amount, mark bills as collected (PAID) or pending (UNPAID), see
   recovered and pending amounts, save the calculation in SQLite and export it
@@ -90,6 +98,7 @@ core/                   headless business logic (no wx imports)
   report_export.py      ODF and PDF exports (customisable PDF options)
   remission.py          approximate remission subset selection + Mouza limits
   numbers.py            numeric / area parsing helpers
+  fonts.py              installed Windows font discovery
   paths.py              portable resource/data paths
   version.py            application name and version
 ui/                     wxPython views
@@ -99,9 +108,12 @@ ui/                     wxPython views
   remission_dialog.py   remission calculator + save/load + exports
   mouza_limits_dialog.py per-Mouza remission caps editor
   saved_remission_dialog.py saved remission browser
-  pdf_options_dialog.py custom PDF headings / formatting
+  pdf_options_dialog.py custom PDF columns, headings and fonts
+  pdf_preview_dialog.py PDF preview for any PDF
   recovery_dialog.py    recovery calculator + saved calculations
-  progress.py           pulsing export progress window
+  manual_dialog.py      searchable in-app user guide
+  progress.py           percentage export progress window
+  scroll_guard.py       touchpad inertia guard
 tests/                  pytest tests for the core layer
 AbianaPro.spec          PyInstaller single-file build
 version_info.txt        Windows EXE version metadata
@@ -114,3 +126,9 @@ The original web app used Google Translate for the Urdu name mode and Firebase
 for storage. The desktop version is fully offline, so it uses local SQLite
 storage and does not perform online translation. The Excel/PDF parsing and all
 Mouza features work without a network connection.
+
+## Developer
+
+- **Name:** Haider Ali
+- **E-Mail:** haider.ali2162@yahoo.com | nhdeveloper1@gmail.com
+- **Phone:** +92300-6593188

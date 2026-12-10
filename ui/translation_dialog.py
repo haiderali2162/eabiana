@@ -57,18 +57,24 @@ class TranslationDialog(wx.Dialog):
         actions = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_selected = wx.Button(panel, label="🌐 Translate Selected")
         self.btn_all = wx.Button(panel, label="🌐 Translate All")
-        self.btn_apply = wx.Button(panel, label="✅ Apply Urdu Names to Bills")
+        self.btn_apply = wx.Button(panel, label="💾 Save Urdu Names to DB")
         actions.Add(self.btn_selected, 0, wx.RIGHT, 6)
         actions.Add(self.btn_all, 0, wx.RIGHT, 6)
         actions.Add(self.btn_apply, 0, wx.RIGHT, 6)
         root.Add(actions, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        storage_note = wx.StaticText(
+            panel,
+            label="Saved Urdu names are stored in data\\abiana_bills.sqlite3 (name_urdu / father_urdu).",
+        )
+        storage_note.SetForegroundColour(wx.Colour(108, 117, 125))
+        root.Add(storage_note, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         self.table = dv.DataViewListCtrl(panel, style=dv.DV_ROW_LINES | dv.DV_VERT_RULES | dv.DV_MULTIPLE)
-        self.table.AppendTextColumn("Mouza", width=150)
-        self.table.AppendTextColumn("Consumer Name", width=230)
-        self.table.AppendTextColumn("Father Name", width=230)
-        self.table.AppendTextColumn("Urdu Name (editable)", width=210, mode=dv.DATAVIEW_CELL_EDITABLE)
-        self.table.AppendTextColumn("Urdu Father (editable)", width=210, mode=dv.DATAVIEW_CELL_EDITABLE)
+        self.table.AppendTextColumn("Mouza", width=140)
+        self.table.AppendTextColumn("Consumer Name", width=210)
+        self.table.AppendTextColumn("Urdu Name (editable)", width=200, mode=dv.DATAVIEW_CELL_EDITABLE)
+        self.table.AppendTextColumn("Father Name", width=210)
+        self.table.AppendTextColumn("Urdu Father (editable)", width=200, mode=dv.DATAVIEW_CELL_EDITABLE)
         self._populate_table()
         root.Add(self.table, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
 
@@ -101,16 +107,16 @@ class TranslationDialog(wx.Dialog):
     def _populate_table(self) -> None:
         self.table.DeleteAllItems()
         self._row_by_id = {}
-        for bill in self.bills:
+        for row_index, bill in enumerate(self.bills):
             name_urdu, father_urdu = self.translations.get(bill.id, ("", ""))
-            row = self.table.AppendItem([
+            self.table.AppendItem([
                 bill.mouza or "",
                 bill.name or "",
-                bill.father or "",
                 name_urdu,
+                bill.father or "",
                 father_urdu,
             ])
-            self._row_by_id[bill.id] = row
+            self._row_by_id[bill.id] = row_index
 
     def _update_mode_label(self) -> None:
         if self.settings.mode == "online":
@@ -206,7 +212,7 @@ class TranslationDialog(wx.Dialog):
             self.translations[bill_id] = (name_urdu, father_urdu)
             row = self._row_by_id.get(bill_id)
             if row is not None:
-                self.table.SetTextValue(name_urdu, row, 3)
+                self.table.SetTextValue(name_urdu, row, 2)
                 self.table.SetTextValue(father_urdu, row, 4)
 
         self.btn_apply.Enable(bool(self.translations))
@@ -226,12 +232,12 @@ class TranslationDialog(wx.Dialog):
         column = event.GetColumn()
         if row == wx.NOT_FOUND or not (0 <= row < len(self.bills)):
             return
-        if column not in (3, 4):
+        if column not in (2, 4):
             return
         bill = self.bills[row]
         current = self.translations.get(bill.id, ("", ""))
-        if column == 3:
-            self.translations[bill.id] = (self.table.GetTextValue(row, 3), current[1])
+        if column == 2:
+            self.translations[bill.id] = (self.table.GetTextValue(row, 2), current[1])
         else:
             self.translations[bill.id] = (current[0], self.table.GetTextValue(row, 4))
         self.btn_apply.Enable(True)
@@ -249,10 +255,10 @@ class TranslationDialog(wx.Dialog):
             wx.MessageBox("There are no Urdu names to apply.", "Apply", wx.OK | wx.ICON_INFORMATION, parent=self)
             return
         self.repo.upsert_many(applied)
-        self.status.SetLabel(f"Applied {len(applied):,} Urdu name(s).")
+        self.status.SetLabel(f"Saved {len(applied):,} Urdu name(s) to database.")
         wx.MessageBox(
-            f"{len(applied):,} bill(s) updated with Urdu names.",
-            "Applied",
+            f"{len(applied):,} bill(s) saved with Urdu names in the local database.",
+            "Saved",
             wx.OK | wx.ICON_INFORMATION,
             parent=self,
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import urllib.parse
@@ -230,6 +231,47 @@ def get_json_path(data: object, path: str) -> object:
     return current
 
 
+def _extract_translation_text(value: object) -> str:
+    """Pull clean text out of nested JSON values.
+
+    Online APIs often return things like ``["", null, "محمد علی"]`` or a
+    string containing that JSON. Empty values, nulls, brackets, quotes and
+    commas are dropped, while real text is kept.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ""
+        if text.lower() in ("null", "none", "undefined", "nan"):
+            return ""
+        if text[0] in "[{" and text[-1] in "]}":
+            parsed: object | None = None
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                try:
+                    parsed = ast.literal_eval(text)
+                except Exception:
+                    parsed = None
+            if parsed is not None and not isinstance(parsed, str):
+                return _extract_translation_text(parsed)
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+            text = text[1:-1].strip()
+        return re.sub(r"\s+", " ", text).strip()
+    if isinstance(value, dict):
+        for key in ("translatedText", "translation", "text", "result", "translated_text", "value"):
+            if key in value:
+                return _extract_translation_text(value[key])
+        parts = [_extract_translation_text(item) for item in value.values()]
+        return re.sub(r"\s+", " ", " ".join(part for part in parts if part)).strip()
+    if isinstance(value, (list, tuple)):
+        parts = [_extract_translation_text(item) for item in value]
+        return re.sub(r"\s+", " ", " ".join(part for part in parts if part)).strip()
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
 class UrduTranslator(Protocol):
     def translate(self, text: str) -> str: ...
 
@@ -258,7 +300,10 @@ class OnlineUrduTranslator:
 
         path = (self.settings.json_path or "").strip()
         if not path:
-            return body.strip()
+            translated = _extract_translation_text(body)
+            if not translated:
+                raise ValueError("The API returned an empty translation.")
+            return translated
 
         try:
             data = json.loads(body)
@@ -270,9 +315,10 @@ class OnlineUrduTranslator:
             raise ValueError(f"JSON path '{path}' was not found in the API response.") from exc
         if value is None:
             raise ValueError(f"JSON path '{path}' was not found in the API response.")
-        if isinstance(value, list):
-            value = " ".join(str(part) for part in value)
-        return str(value).strip()
+        translated = _extract_translation_text(value)
+        if not translated:
+            raise ValueError("The API returned an empty translation.")
+        return translated
 
 
 def make_translator(settings: TranslationSettings) -> UrduTranslator:

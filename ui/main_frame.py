@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import threading
 from collections import Counter
 from datetime import datetime
@@ -11,6 +13,7 @@ import wx
 import wx.dataview as dv
 
 from core.excel_export import export_bills_to_excel
+from core.bill_pdf import export_bills_pdf
 from core.models import Bill, utc_now_iso
 from core.numbers import area_to_marlas, to_float
 from core.paths import exports_dir
@@ -117,11 +120,13 @@ class MainFrame(wx.Frame):
         actions = wx.BoxSizer(wx.HORIZONTAL)
         self.btn_view = wx.Button(panel, label="📄 View / Print Bill")
         self.btn_delete = wx.Button(panel, label="❌ Delete Selected")
+        self.btn_bills_pdf = wx.Button(panel, label="🖨 Bills PDF")
         self.btn_remission = wx.Button(panel, label="🧮 Remission Calculator")
         self.btn_recovery = wx.Button(panel, label="💰 Recovery Calculator")
         self.btn_dedupe = wx.Button(panel, label="Remove Duplicate PSIDs")
         actions.Add(self.btn_view, 0, wx.RIGHT, 6)
         actions.Add(self.btn_delete, 0, wx.RIGHT, 6)
+        actions.Add(self.btn_bills_pdf, 0, wx.RIGHT, 6)
         actions.Add(self.btn_remission, 0, wx.RIGHT, 6)
         actions.Add(self.btn_recovery, 0, wx.RIGHT, 6)
         actions.Add(self.btn_dedupe, 0, wx.RIGHT, 6)
@@ -144,6 +149,7 @@ class MainFrame(wx.Frame):
         file_menu = wx.Menu()
         self.menu_open = file_menu.Append(wx.ID_OPEN, "&Open PDFs...\tCtrl+O")
         self.menu_export = file_menu.Append(wx.ID_SAVEAS, "&Export Excel...\tCtrl+E")
+        self.menu_bills_pdf = file_menu.Append(wx.ID_ANY, "Export Bills PDF...")
         file_menu.AppendSeparator()
         menu_exit = file_menu.Append(wx.ID_EXIT, "E&xit")
 
@@ -189,6 +195,7 @@ class MainFrame(wx.Frame):
     def _bind_events(self) -> None:
         self.Bind(wx.EVT_MENU, self._on_open, self.menu_open)
         self.Bind(wx.EVT_MENU, self._on_export, self.menu_export)
+        self.Bind(wx.EVT_MENU, self._on_export_bills_pdf, self.menu_bills_pdf)
         self.Bind(wx.EVT_MENU, lambda e: self.Close(), id=wx.ID_EXIT)
         self.Bind(wx.EVT_MENU, self._on_delete_selected, self.menu_delete)
         self.Bind(wx.EVT_MENU, self._on_clear_all, self.menu_clear)
@@ -205,6 +212,7 @@ class MainFrame(wx.Frame):
         self.btn_delete_mouza.Bind(wx.EVT_BUTTON, self._on_delete_mouza)
         self.btn_view.Bind(wx.EVT_BUTTON, self._on_view_bill)
         self.btn_delete.Bind(wx.EVT_BUTTON, self._on_delete_selected)
+        self.btn_bills_pdf.Bind(wx.EVT_BUTTON, self._on_export_bills_pdf)
         self.btn_remission.Bind(wx.EVT_BUTTON, self._on_remission)
         self.btn_recovery.Bind(wx.EVT_BUTTON, self._on_recovery)
         self.btn_dedupe.Bind(wx.EVT_BUTTON, self._on_remove_duplicates)
@@ -491,7 +499,7 @@ class MainFrame(wx.Frame):
         for button in (
             self.btn_open, self.btn_export, self.btn_clear,
             self.btn_delete_mouza, self.btn_view, self.btn_delete,
-            self.btn_remission, self.btn_recovery, self.btn_dedupe,
+            self.btn_bills_pdf, self.btn_remission, self.btn_recovery, self.btn_dedupe,
         ):
             button.Enable(not processing)
         self.search_ctrl.Enable(not processing)
@@ -542,6 +550,58 @@ class MainFrame(wx.Frame):
             )
 
         run_with_progress(self, "Exporting Excel", "Writing Excel file...", task, done)
+
+    def _on_export_bills_pdf(self, event: wx.CommandEvent) -> None:
+        selected_rows = sorted(self.table.ItemToRow(item) for item in self.table.GetSelections())
+        bills = [self.view_bills[row] for row in selected_rows if 0 <= row < len(self.view_bills)]
+        if not bills:
+            bills = list(self.view_bills)
+        if not bills:
+            wx.MessageBox("There are no bills to export.", "Bills PDF", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+
+        with wx.SingleChoiceDialog(
+            self,
+            "Choose the language for the bill PDF:",
+            "Bills PDF",
+            ["English", "Urdu"],
+        ) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            language = "en" if dialog.GetSelection() == 0 else "ur"
+
+        fd, temp_name = tempfile.mkstemp(prefix="abiana_bills_", suffix=".pdf", dir=str(exports_dir()))
+        os.close(fd)
+        temp_path = Path(temp_name)
+        temp_path.unlink(missing_ok=True)
+        default_name = (
+            f"Abiana_Bills_{'Urdu' if language == 'ur' else 'English'}_{datetime.now():%Y%m%d_%H%M%S}.pdf"
+        )
+
+        def task(progress):
+            return export_bills_pdf(bills, temp_path, language=language, progress=progress)
+
+        def done(result, error):
+            if error is not None:
+                wx.MessageBox(f"Bills PDF failed:\n{error}", "Export Error", wx.OK | wx.ICON_ERROR, parent=self)
+                temp_path.unlink(missing_ok=True)
+                return
+            try:
+                preview = PdfPreviewDialog(
+                    self,
+                    temp_path,
+                    title="Bills PDF Preview",
+                    allow_save=True,
+                    default_save_name=default_name,
+                )
+                try:
+                    preview.ShowModal()
+                finally:
+                    preview.Destroy()
+            finally:
+                temp_path.unlink(missing_ok=True)
+
+        run_with_progress(self, "Generating Bills PDF", "Building bill slips...", task, done)
 
     def _selected_bill(self) -> Bill | None:
         row = self.table.GetSelectedRow()

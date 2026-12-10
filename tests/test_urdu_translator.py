@@ -10,6 +10,7 @@ from core.urdu_translator import (
     LocalUrduTranslator,
     OnlineUrduTranslator,
     TranslationSettings,
+    _extract_translation_text,
     expand_patwari_abbreviations,
     get_json_path,
 )
@@ -37,6 +38,15 @@ def test_json_path() -> None:
     assert get_json_path(data, "data.missing") is None
 
 
+def test_extract_translation_text_cleans_json_artifacts() -> None:
+    assert _extract_translation_text(["", None, "محمد علی"]) == "محمد علی"
+    assert _extract_translation_text('["", null, "محمد علی"]') == "محمد علی"
+    assert _extract_translation_text("['', None, 'محمد علی']") == "محمد علی"
+    assert _extract_translation_text({"translatedText": "محمد علی"}) == "محمد علی"
+    assert _extract_translation_text(None) == ""
+    assert _extract_translation_text(["null", "", []]) == ""
+
+
 def test_settings_roundtrip(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     save_settings({"translation": {"mode": "online", "url_template": "http://example/{text}"}}, path)
@@ -46,7 +56,7 @@ def test_settings_roundtrip(tmp_path: Path) -> None:
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
-        payload = json.dumps({"data": {"translation": "محمد علی"}}).encode("utf-8")
+        payload = json.dumps({"data": {"translation": ["", None, "محمد علی"]}}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))

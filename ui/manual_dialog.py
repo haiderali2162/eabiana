@@ -127,7 +127,24 @@ MANUAL_SECTIONS: list[tuple[str, str]] = [
             <li>Use <b>Test</b> to check the API before translating.</li>
         </ul>
         <h3>Applying results</h3>
-        <p>You can edit the Urdu name cells directly, then press <b>Apply Urdu Names to Bills</b> to save them to the database.</p>
+        <p>You can edit the Urdu name cells directly, then press <b>Save Urdu Names to DB</b> to store them in the local
+        SQLite database (columns <tt>name_urdu</tt> and <tt>father_urdu</tt> in <tt>data\\abiana_bills.sqlite3</tt>).
+        Saved Urdu names appear in the bill details and can be used in the Urdu bills PDF.</p>
+    """),
+
+    _section("Bills PDF (English / Urdu)", """
+        <p>Use the <b>🖨 Bills PDF</b> button or <b>File -&gt; Export Bills PDF...</b>.</p>
+        <ul>
+            <li>If rows are selected in the table, those bills are exported. Otherwise the current filtered view is used.</li>
+            <li>Choose <b>English</b> or <b>Urdu</b>.</li>
+            <li>English uses Consumer Name and Father Name. Urdu uses the saved Urdu names when available and falls
+                back to the English value otherwise.</li>
+            <li>One bill slip is written per page, with Mouza, PSID, Khata, amounts, area, year, season and status.</li>
+            <li>A PDF preview opens first. Press <b>Save PDF As...</b> to keep it or close the preview to discard it.</li>
+        </ul>
+        <table bgcolor="#eef4ff" cellpadding="10" width="100%"><tr><td>
+            <b>Tip:</b> if the Urdu names look wrong, go back to Translate Names to Urdu, correct them and save again.
+        </td></tr></table>
     """),
 
     _section("PDF Export Options", """

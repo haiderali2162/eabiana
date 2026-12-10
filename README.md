@@ -3,7 +3,7 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
-Current version: **1.5.2**
+Current version: **1.6.1**
 
 ## Features
 
@@ -49,8 +49,11 @@ Current version: **1.5.2**
 - **Urdu name translation**: fully offline dictionary/transliteration mode, or
   an optional online mode using the free Google preset or your own URL/API
   (with `{text}`, `{api_key}` and an optional JSON response path). The app warns
-  that machine translation may be wrong, lets you edit the Urdu text and apply
-  it to the bills.
+  that machine translation may be wrong, lets you edit the Urdu text and saves
+  it to the bills in SQLite (`name_urdu`, `father_urdu`).
+- **Bills PDF in English or Urdu**: exports one bill slip per page for the
+  selected bills (or the current filtered view), with a preview before saving.
+  Urdu mode uses the saved Urdu names when available.
 - Progress indicator shown during every export.
 - All data is stored locally in `data/abiana_bills.sqlite3` next to the app.
 
@@ -104,6 +107,7 @@ core/                   headless business logic (no wx imports)
   storage.py            SQLite repository (bills, recovery + saved remissions)
   excel_export.py       Excel export with Mouza Name column
   report_export.py      ODF and PDF exports (customisable PDF options)
+  bill_pdf.py           English / Urdu bill-slip PDF generator
   remission.py          approximate remission subset selection + Mouza limits
   numbers.py            numeric / area parsing helpers
   fonts.py              installed Windows font discovery

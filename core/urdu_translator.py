@@ -205,7 +205,14 @@ class TranslationSettings:
 
 
 def load_translation_settings() -> TranslationSettings:
-    return TranslationSettings.from_dict(load_settings().get("translation"))
+    settings = TranslationSettings.from_dict(load_settings().get("translation"))
+    if (
+        settings.mode == "online"
+        and "translate.googleapis.com" in settings.url_template
+        and not settings.json_path.strip()
+    ):
+        settings.json_path = GOOGLE_FREE_JSON_PATH
+    return settings
 
 
 def save_translation_settings(settings: TranslationSettings) -> None:
@@ -272,6 +279,53 @@ def _extract_translation_text(value: object) -> str:
     return re.sub(r"\s+", " ", str(value)).strip()
 
 
+_URDU_RANGES = "\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF"
+
+
+def clean_urdu_text(value: object) -> str:
+    """Keep only the Urdu-script part of a value.
+
+    Some online responses append the English source name, a hash, a file name
+    such as ``... .md`` and a language code such as ``en``. Those Latin
+    fragments are removed while the Urdu name is preserved.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    segments = re.findall(f"[{_URDU_RANGES}]+(?:[\\s]+[{_URDU_RANGES}]+)*", text)
+    if segments:
+        cleaned = " ".join(segment.strip() for segment in segments if segment.strip())
+        return re.sub(r"\s+", " ", cleaned).strip()
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_AUTO_TRANSLATION_PATHS = (
+    "0.0.0",
+    "data.translation",
+    "data.translatedText",
+    "translation",
+    "translatedText",
+    "result",
+    "data.result",
+    "message",
+    "text",
+)
+
+
+def _auto_translate_from_json(data: object) -> str:
+    """Find the translation in a JSON response when no path is configured."""
+    for path in _AUTO_TRANSLATION_PATHS:
+        value = get_json_path(data, path)
+        text = clean_urdu_text(_extract_translation_text(value))
+        if text:
+            return text
+    if isinstance(data, str):
+        return clean_urdu_text(_extract_translation_text(data))
+    if isinstance(data, list) and all(not isinstance(item, (list, dict)) for item in data):
+        return clean_urdu_text(_extract_translation_text(data))
+    return ""
+
+
 class UrduTranslator(Protocol):
     def translate(self, text: str) -> str: ...
 
@@ -300,9 +354,17 @@ class OnlineUrduTranslator:
 
         path = (self.settings.json_path or "").strip()
         if not path:
-            translated = _extract_translation_text(body)
+            try:
+                data = json.loads(body)
+            except json.JSONDecodeError:
+                translated = clean_urdu_text(_extract_translation_text(body))
+            else:
+                translated = _auto_translate_from_json(data)
             if not translated:
-                raise ValueError("The API returned an empty translation.")
+                raise ValueError(
+                    "Could not find the translation text in the API response. "
+                    "Set a JSON response path in Translation Settings."
+                )
             return translated
 
         try:
@@ -315,7 +377,7 @@ class OnlineUrduTranslator:
             raise ValueError(f"JSON path '{path}' was not found in the API response.") from exc
         if value is None:
             raise ValueError(f"JSON path '{path}' was not found in the API response.")
-        translated = _extract_translation_text(value)
+        translated = clean_urdu_text(_extract_translation_text(value))
         if not translated:
             raise ValueError("The API returned an empty translation.")
         return translated

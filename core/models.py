@@ -34,6 +34,9 @@ class Bill:
     pdf_path: str = ""
     page_number: int = 0
     updated_at: str = field(default_factory=utc_now_iso)
+    reason: str = ""
+    name_urdu: str = ""
+    father_urdu: str = ""
 
     def to_db_tuple(self) -> tuple:
         return (
@@ -52,6 +55,9 @@ class Bill:
             self.pdf_path,
             self.page_number,
             self.updated_at,
+            self.reason,
+            self.name_urdu,
+            self.father_urdu,
         )
 
     @classmethod
@@ -72,6 +78,9 @@ class Bill:
             pdf_path=row[12] or "",
             page_number=int(row[13] or 0),
             updated_at=row[14] or utc_now_iso(),
+            reason=row[15] or "",
+            name_urdu=row[16] or "",
+            father_urdu=row[17] or "",
         )
 
     def duplicated_psid_key(self) -> str:

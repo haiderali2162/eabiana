@@ -18,12 +18,25 @@ from core.models import Bill
 from core.numbers import to_float
 
 
-def _headers() -> list[str]:
-    return ["SR", "Mouza Name", "Consumer Name", "Father Name", "PSID Number", "Khata No", "Within Due", "After Due", "Area"]
+def _headers(include_reason: bool = False, include_name_urdu: bool = False, include_father_urdu: bool = False) -> list[str]:
+    headers = ["SR", "Mouza Name", "Consumer Name", "Father Name", "PSID Number", "Khata No", "Within Due", "After Due", "Area"]
+    if include_reason:
+        headers.append("Reason")
+    if include_name_urdu:
+        headers.append("Consumer Name (Urdu)")
+    if include_father_urdu:
+        headers.append("Father Name (Urdu)")
+    return headers
 
 
-def _row_values(index: int, bill: Bill) -> list[str]:
-    return [
+def _row_values(
+    index: int,
+    bill: Bill,
+    include_reason: bool = False,
+    include_name_urdu: bool = False,
+    include_father_urdu: bool = False,
+) -> list[str]:
+    values = [
         str(index),
         bill.mouza or "",
         bill.name or "",
@@ -34,6 +47,13 @@ def _row_values(index: int, bill: Bill) -> list[str]:
         bill.late or "0",
         bill.area or "",
     ]
+    if include_reason:
+        values.append(bill.reason or "")
+    if include_name_urdu:
+        values.append(bill.name_urdu or "")
+    if include_father_urdu:
+        values.append(bill.father_urdu or "")
+    return values
 
 
 # ----------------------------------------------------------------------
@@ -57,9 +77,14 @@ def export_bills_to_odf(
     header_style.addElement(TextProperties(fontweight="bold"))
     document.automaticstyles.addElement(header_style)
 
+    include_reason = any(b.reason for b in bill_list)
+    include_name_urdu = any(b.name_urdu for b in bill_list)
+    include_father_urdu = any(b.father_urdu for b in bill_list)
+    headers = _headers(include_reason, include_name_urdu, include_father_urdu)
+
     table = Table(name=(sheet_name or "Remission")[:31])
     header_row = TableRow()
-    for title in _headers():
+    for title in headers:
         cell = TableCell(valuetype="string", stylename=header_style)
         cell.addElement(P(text=title))
         header_row.addElement(cell)
@@ -70,7 +95,7 @@ def export_bills_to_odf(
 
     for index, bill in enumerate(bill_list, start=1):
         row = TableRow()
-        for value in _row_values(index, bill):
+        for value in _row_values(index, bill, include_reason, include_name_urdu, include_father_urdu):
             cell = TableCell(valuetype="string")
             cell.addElement(P(text=value))
             row.addElement(cell)
@@ -79,7 +104,7 @@ def export_bills_to_odf(
             progress(index, len(bill_list))
 
     total_row = TableRow()
-    total_cell = TableCell(valuetype="string", numbercolumnsspanned=8, stylename=header_style)
+    total_cell = TableCell(valuetype="string", numbercolumnsspanned=max(1, len(headers) - 1), stylename=header_style)
     total_cell.addElement(P(text=f"Total ({len(bill_list)} bills)"))
     total_row.addElement(total_cell)
     total_amount_cell = TableCell(valuetype="float", value=sum(to_float(b.amount) for b in bill_list))
@@ -113,6 +138,9 @@ PDF_COLUMNS: tuple[tuple[str, str, float], ...] = (
     ("year", "Year", 0.05),
     ("season", "Season", 0.06),
     ("status", "Status", 0.07),
+    ("reason", "Reason", 0.12),
+    ("name_urdu", "Name (Urdu)", 0.15),
+    ("father_urdu", "Father (Urdu)", 0.15),
 )
 PDF_COLUMN_LABELS: dict[str, str] = {key: label for key, label, _ in PDF_COLUMNS}
 PDF_COLUMN_WEIGHTS: dict[str, float] = {key: weight for key, _, weight in PDF_COLUMNS}

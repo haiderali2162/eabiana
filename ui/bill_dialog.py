@@ -71,6 +71,9 @@ class BillDialog(wx.Dialog):
             ("After Due / بعد از تاریخ", _fmt_amount(bill.late)),
             ("Area / رقبہ", bill.area or "—"),
             ("Status", bill.status or "UNPAID"),
+            ("Reason", bill.reason or "—"),
+            ("Consumer Name (Urdu)", bill.name_urdu or "—"),
+            ("Father Name (Urdu)", bill.father_urdu or "—"),
             ("Source PDF", source),
         ]
 

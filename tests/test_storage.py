@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -11,6 +12,9 @@ def test_repository_roundtrip(tmp_path: Path) -> None:
     repo = BillRepository(tmp_path / "bills.sqlite3")
     try:
         first = Bill(psid="11111111111111111", name="Ali", mouza="Alpha", year="2026", season="Kharif")
+        first.reason = "Flood damage"
+        first.name_urdu = "علی"
+        first.father_urdu = "کریم"
         second = Bill(psid="22222222222222222", name="Bilal", mouza="Beta")
         assert repo.upsert_many([first, second]) == 2
 
@@ -19,6 +23,9 @@ def test_repository_roundtrip(tmp_path: Path) -> None:
         by_id = {b.id: b for b in loaded}
         assert by_id[first.id].year == "2026"
         assert by_id[first.id].season == "Kharif"
+        assert by_id[first.id].reason == "Flood damage"
+        assert by_id[first.id].name_urdu == "علی"
+        assert by_id[first.id].father_urdu == "کریم"
 
         repo.update_field(first.id, "mouza", "Alpha Edited")
         loaded = {b.id: b for b in repo.load_all()}
@@ -55,9 +62,28 @@ def test_recovery_snapshot_roundtrip(tmp_path: Path) -> None:
         repo.close()
 
 
-def test_saved_remission_roundtrip(tmp_path: Path) -> None:
-    import json
+def test_reasons_and_reason_assignment(tmp_path: Path) -> None:
+    repo = BillRepository(tmp_path / "bills.sqlite3")
+    try:
+        bill = Bill(psid="111", name="Ali", mouza="Alpha")
+        repo.upsert_many([bill])
+        repo.add_reason("Flood damage")
+        repo.add_reason("Court order")
+        repo.add_reason("Flood damage")  # duplicate ignored
+        assert repo.load_reasons() == ["Court order", "Flood damage"]
 
+        repo.set_reason_many([bill.id], "Flood damage")
+        assert repo.load_all()[0].reason == "Flood damage"
+
+        repo.delete_reason("Flood damage")
+        assert repo.load_reasons() == ["Court order"]
+        # Deleting the reason label does not erase the bill assignment.
+        assert repo.load_all()[0].reason == "Flood damage"
+    finally:
+        repo.close()
+
+
+def test_saved_remission_roundtrip(tmp_path: Path) -> None:
     repo = BillRepository(tmp_path / "bills.sqlite3")
     try:
         saved = repo.save_remission(

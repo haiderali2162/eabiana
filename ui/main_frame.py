@@ -25,6 +25,7 @@ from ui.progress import run_with_progress
 from ui.recovery_dialog import RecoveryDialog
 from ui.remission_dialog import RemissionDialog
 from ui.scroll_guard import install_scroll_guard
+from ui.translation_dialog import TranslationDialog
 
 
 _COLUMN_FIELDS = ["__sr__", "mouza", "name", "father", "psid", "khata", "amount", "late", "area", "status"]
@@ -155,6 +156,7 @@ class MainFrame(wx.Frame):
         tools_menu.AppendSeparator()
         self.menu_remission = tools_menu.Append(wx.ID_ANY, "Remission Calculator...")
         self.menu_recovery = tools_menu.Append(wx.ID_ANY, "Recovery Calculator...")
+        self.menu_translate = tools_menu.Append(wx.ID_ANY, "Translate Names to Urdu...")
 
         help_menu = wx.Menu()
         self.menu_manual = help_menu.Append(wx.ID_ANY, "User &Guide\tF1")
@@ -193,6 +195,7 @@ class MainFrame(wx.Frame):
         self.Bind(wx.EVT_MENU, self._on_remission, self.menu_remission)
         self.Bind(wx.EVT_MENU, self._on_recovery, self.menu_recovery)
         self.Bind(wx.EVT_MENU, self._on_preview_pdf, self.menu_preview_pdf)
+        self.Bind(wx.EVT_MENU, self._on_translate_names, self.menu_translate)
         self.Bind(wx.EVT_MENU, self._on_manual, self.menu_manual)
         self.Bind(wx.EVT_MENU, self._on_about, self.menu_about)
 
@@ -671,6 +674,15 @@ class MainFrame(wx.Frame):
             preview.ShowModal()
         finally:
             preview.Destroy()
+
+    def _on_translate_names(self, event: wx.CommandEvent) -> None:
+        dialog = TranslationDialog(self, self.view_bills, self.repo)
+        try:
+            dialog.ShowModal()
+        finally:
+            dialog.Destroy()
+        self.bills = self.repo.load_all()
+        self._refresh_all()
 
     def _on_about(self, event: wx.CommandEvent) -> None:
         wx.MessageBox(

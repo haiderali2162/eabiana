@@ -45,3 +45,24 @@ def test_excel_export_adds_year_season_and_status_when_present(tmp_path: Path) -
     assert ws.cell(row=2, column=9).value == "2026"
     assert ws.cell(row=2, column=10).value == "Kharif"
     assert ws.cell(row=2, column=11).value == "PAID"
+
+
+def test_excel_export_includes_reason_and_urdu_names(tmp_path: Path) -> None:
+    bills = [
+        Bill(
+            psid="12345678901234567", name="Ali", father="Karim", amount="1500", mouza="Alpha",
+            reason="Flood damage", name_urdu="علی", father_urdu="کریم",
+        ),
+    ]
+    output = tmp_path / "reason.xlsx"
+    export_bills_to_excel(bills, output)
+
+    ws = load_workbook(output).active
+    headers = [cell.value for cell in ws[1]]
+    assert "Reason" in headers
+    assert "Consumer Name (Urdu)" in headers
+    assert "Father Name (Urdu)" in headers
+    row = [cell.value for cell in ws[2]]
+    assert "Flood damage" in row
+    assert "علی" in row
+    assert "کریم" in row

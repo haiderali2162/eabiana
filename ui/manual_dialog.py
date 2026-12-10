@@ -92,6 +92,44 @@ MANUAL_SECTIONS: list[tuple[str, str]] = [
         <b>PDF Export Options</b> window and then a preview before saving.</p>
     """),
 
+    _section("Remission Reasons (optional)", """
+        <p>Reasons let you record why a bill was included in a remission. They are completely optional -
+        you can calculate and export a remission without any reason.</p>
+        <ul>
+            <li>Type a reason (for example <i>Flood damage</i>) and press <b>Add Reason</b>.</li>
+            <li>Select one or more bills in the preview table, choose a reason and press
+                <b>Assign to Selected Bills</b>.</li>
+            <li><b>Clear Reason</b> removes the reason from the selected bills.</li>
+            <li>The reason is stored with the bill in SQLite, included in saved remission criteria and
+                can be exported (select the <b>Reason</b> column in the PDF options; Excel/ODF add it
+                automatically when a reason exists).</li>
+        </ul>
+    """),
+
+    _section("Translate Names to Urdu", """
+        <p>Open <b>Tools -&gt; Translate Names to Urdu...</b>. The dialog lists the bills in the current view.</p>
+        <table bgcolor="#fff8e6" cellpadding="10" width="100%"><tr><td>
+            <b>Warning:</b> machine translation is not perfect. Names can be transliterated incorrectly.
+            Always review the Urdu text before applying it.
+        </td></tr></table>
+        <h3>Offline mode</h3>
+        <p>Uses a built-in name dictionary and a rule-based transliterator. It needs no internet connection.</p>
+        <h3>Online mode (optional)</h3>
+        <ul>
+            <li>Open <b>Translation Settings</b> and choose <b>Online API</b>.</li>
+            <li>The <b>Google Free Preset</b> fills the free Google Translate endpoint. It is unofficial and may be
+                rate-limited or stop working.</li>
+            <li>You can provide your own URL instead. Use <b>{text}</b> where the name goes and
+                <b>{api_key}</b> for an optional key, for example:
+                <tt>https://example.com/translate?key={api_key}&amp;q={text}</tt></li>
+            <li><b>JSON response path</b> tells the app where the translated text is in a JSON response
+                (dots for nesting, numbers for list indexes, e.g. <tt>0.0.0</tt>). Leave it empty for a plain-text response.</li>
+            <li>Use <b>Test</b> to check the API before translating.</li>
+        </ul>
+        <h3>Applying results</h3>
+        <p>You can edit the Urdu name cells directly, then press <b>Apply Urdu Names to Bills</b> to save them to the database.</p>
+    """),
+
     _section("PDF Export Options", """
         <p>These options apply to the remission PDF report:</p>
         <table border="1" cellpadding="6" bordercolor="#ced4da" width="100%">
@@ -127,6 +165,7 @@ MANUAL_SECTIONS: list[tuple[str, str]] = [
         </td></tr></table>
         <ul>
             <li><b>data\\abiana_bills.sqlite3</b> - bills, recovery snapshots and saved remissions.</li>
+            <li><b>data\\settings.json</b> - translation settings (offline/online URL, optional API key).</li>
             <li><b>data\\exports\\</b> - default folder for exported Excel / ODF / PDF files.</li>
         </ul>
         <p>The app is portable: copy the executable and the data folder together to another computer to keep your records.</p>

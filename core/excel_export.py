@@ -47,6 +47,9 @@ def export_bills_to_excel(
 
     include_year = any(b.year for b in bill_list)
     include_season = any(b.season for b in bill_list)
+    include_reason = any(b.reason for b in bill_list)
+    include_name_urdu = any(b.name_urdu for b in bill_list)
+    include_father_urdu = any(b.father_urdu for b in bill_list)
 
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,6 +76,12 @@ def export_bills_to_excel(
         headers.append("Season")
     if include_status:
         headers.append("Status")
+    if include_reason:
+        headers.append("Reason")
+    if include_name_urdu:
+        headers.append("Consumer Name (Urdu)")
+    if include_father_urdu:
+        headers.append("Father Name (Urdu)")
 
     ws.append(headers)
     for cell in ws[1]:
@@ -103,6 +112,12 @@ def export_bills_to_excel(
             row.append(bill.season or "")
         if include_status:
             row.append(bill.status or "UNPAID")
+        if include_reason:
+            row.append(bill.reason or "")
+        if include_name_urdu:
+            row.append(bill.name_urdu or "")
+        if include_father_urdu:
+            row.append(bill.father_urdu or "")
         ws.append(row)
 
         # Keep 17-digit PSIDs as text so Excel never turns them into a number.

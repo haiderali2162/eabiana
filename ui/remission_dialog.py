@@ -60,6 +60,9 @@ class RemissionDialog(wx.Dialog):
         self.result: RemissionResult | None = None
         self.mouza_limits: dict[str, MouzaLimit] = {}
         self._mouza_values: list[str | None] = [None]
+        reason_pool: set[str] = set(self.repo.load_reasons()) if self.repo is not None else set()
+        reason_pool.update(b.reason for b in self.bills if b.reason)
+        self.reasons: list[str] = sorted(reason_pool, key=str.lower)
 
         panel = wx.Panel(self)
         root = wx.BoxSizer(wx.VERTICAL)
@@ -133,6 +136,37 @@ class RemissionDialog(wx.Dialog):
         saved_row.Add(self.saved_label, 0, wx.ALIGN_CENTER_VERTICAL)
         root.Add(saved_row, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
+        # ----- Optional reasons -----
+        reasons_box = wx.StaticBox(panel, label="Remission Reasons (optional)")
+        reasons_sizer = wx.StaticBoxSizer(reasons_box, wx.VERTICAL)
+
+        add_reason_row = wx.BoxSizer(wx.HORIZONTAL)
+        add_reason_row.Add(wx.StaticText(reasons_box, label="New reason:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.new_reason_ctrl = wx.TextCtrl(reasons_box)
+        add_reason_row.Add(self.new_reason_ctrl, 1, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.btn_add_reason = wx.Button(reasons_box, label="Add Reason")
+        add_reason_row.Add(self.btn_add_reason, 0, wx.ALIGN_CENTER_VERTICAL)
+        reasons_sizer.Add(add_reason_row, 0, wx.EXPAND | wx.ALL, 6)
+
+        reason_body = wx.BoxSizer(wx.HORIZONTAL)
+        self.reasons_list = wx.ListBox(reasons_box, size=(260, 80))
+        reason_body.Add(self.reasons_list, 0, wx.RIGHT, 10)
+        reason_actions = wx.BoxSizer(wx.VERTICAL)
+        self.btn_delete_reason = wx.Button(reasons_box, label="Delete Reason")
+        reason_actions.Add(self.btn_delete_reason, 0, wx.BOTTOM, 4)
+        self.reason_choice = wx.Choice(reasons_box)
+        self.reason_choice.SetMinSize((220, -1))
+        reason_actions.Add(self.reason_choice, 0, wx.BOTTOM, 4)
+        assign_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.btn_assign_reason = wx.Button(reasons_box, label="Assign to Selected Bills")
+        self.btn_clear_reason = wx.Button(reasons_box, label="Clear Reason")
+        assign_row.Add(self.btn_assign_reason, 0, wx.RIGHT, 4)
+        assign_row.Add(self.btn_clear_reason, 0)
+        reason_actions.Add(assign_row, 0)
+        reason_body.Add(reason_actions, 1)
+        reasons_sizer.Add(reason_body, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        root.Add(reasons_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+
         # ----- Summary -----
         summary_box = wx.StaticBox(panel, label="Result Summary")
         summary = wx.StaticBoxSizer(summary_box, wx.VERTICAL)
@@ -170,6 +204,7 @@ class RemissionDialog(wx.Dialog):
         self.table.AppendTextColumn("PSID", width=180)
         self.table.AppendTextColumn("Khata", width=100)
         self.table.AppendTextColumn("Amount", width=120)
+        self.table.AppendTextColumn("Reason", width=160)
         root.Add(self.table, 1, wx.EXPAND | wx.ALL, 8)
 
         # ----- Export buttons -----
@@ -199,11 +234,93 @@ class RemissionDialog(wx.Dialog):
         self.btn_limits.Bind(wx.EVT_BUTTON, self._on_open_limits)
         self.btn_save.Bind(wx.EVT_BUTTON, self._on_save)
         self.btn_load.Bind(wx.EVT_BUTTON, self._on_load_saved)
+        self.btn_add_reason.Bind(wx.EVT_BUTTON, self._on_add_reason)
+        self.btn_delete_reason.Bind(wx.EVT_BUTTON, self._on_delete_reason)
+        self.btn_assign_reason.Bind(wx.EVT_BUTTON, self._on_assign_reason)
+        self.btn_clear_reason.Bind(wx.EVT_BUTTON, self._on_clear_reason)
         self.btn_excel.Bind(wx.EVT_BUTTON, self._on_export_excel)
         self.btn_odf.Bind(wx.EVT_BUTTON, self._on_export_odf)
         self.btn_pdf.Bind(wx.EVT_BUTTON, self._on_export_pdf)
 
         self._refresh_scope_choices()
+        self._refresh_reasons()
+
+    # ------------------------------------------------------------------
+    def _refresh_reasons(self) -> None:
+        self.reasons = sorted(set(r for r in self.reasons if r), key=str.lower)
+        self.reasons_list.Set(self.reasons)
+        self.reason_choice.Set(self.reasons)
+        if self.reasons:
+            self.reason_choice.SetSelection(0)
+        has_reasons = bool(self.reasons)
+        self.btn_delete_reason.Enable(has_reasons)
+        self.btn_assign_reason.Enable(has_reasons)
+        self.btn_clear_reason.Enable(has_reasons)
+
+    def _on_add_reason(self, event: wx.CommandEvent) -> None:
+        value = self.new_reason_ctrl.GetValue().strip()
+        if not value:
+            return
+        if value not in self.reasons:
+            self.reasons.append(value)
+            if self.repo is not None:
+                self.repo.add_reason(value)
+        self.new_reason_ctrl.SetValue("")
+        self._refresh_reasons()
+        index = self.reasons.index(value) if value in self.reasons else -1
+        if index >= 0:
+            self.reasons_list.SetSelection(index)
+            self.reason_choice.SetSelection(index)
+
+    def _on_delete_reason(self, event: wx.CommandEvent) -> None:
+        selection = self.reasons_list.GetSelection()
+        if selection == wx.NOT_FOUND:
+            return
+        reason = self.reasons[selection]
+        if wx.MessageBox(
+            f"Remove the reason '{reason}' from the list?\nBills that already use it keep their reason.",
+            "Delete Reason",
+            wx.YES_NO | wx.ICON_QUESTION,
+            parent=self,
+        ) != wx.YES:
+            return
+        self.reasons.pop(selection)
+        if self.repo is not None:
+            self.repo.delete_reason(reason)
+        self._refresh_reasons()
+
+    def _reason_target_rows(self) -> list[int]:
+        rows = sorted(self.table.ItemToRow(item) for item in self.table.GetSelections())
+        return [row for row in rows if 0 <= row < len(self.result.selected)] if self.result else []
+
+    def _on_assign_reason(self, event: wx.CommandEvent) -> None:
+        reason = self.reason_choice.GetStringSelection()
+        if not reason:
+            return
+        rows = self._reason_target_rows()
+        if not rows:
+            wx.MessageBox("Select one or more bills in the preview table first.", "Assign Reason", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        targets = [self.result.selected[row] for row in rows]
+        for bill in targets:
+            bill.reason = reason
+        if self.repo is not None:
+            self.repo.set_reason_many([b.id for b in targets], reason)
+        for row in rows:
+            self.table.SetTextValue(reason, row, 6)
+
+    def _on_clear_reason(self, event: wx.CommandEvent) -> None:
+        rows = self._reason_target_rows()
+        if not rows:
+            wx.MessageBox("Select one or more bills in the preview table first.", "Clear Reason", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        targets = [self.result.selected[row] for row in rows]
+        for bill in targets:
+            bill.reason = ""
+        if self.repo is not None:
+            self.repo.set_reason_many([b.id for b in targets], "")
+        for row in rows:
+            self.table.SetTextValue("", row, 6)
 
     # ------------------------------------------------------------------
     def _refresh_scope_choices(self) -> None:
@@ -335,6 +452,7 @@ class RemissionDialog(wx.Dialog):
                     bill.psid or "",
                     bill.khata or "",
                     bill.amount or "0",
+                    bill.reason or "",
                 ])
         finally:
             self.table.Thaw()
@@ -358,6 +476,7 @@ class RemissionDialog(wx.Dialog):
             "count": self.count_ctrl.GetValue().strip(),
             "count_percent": self.count_pct_ctrl.GetValue().strip(),
             "mouza_limits": {mouza: limit.to_dict() for mouza, limit in self.mouza_limits.items()},
+            "reasons": list(self.reasons),
         }
 
     def _on_save(self, event: wx.CommandEvent) -> None:
@@ -424,6 +543,10 @@ class RemissionDialog(wx.Dialog):
         self.mouza_limits = {
             mouza: MouzaLimit.from_dict(data) for mouza, data in limits.items()
         }
+        for reason in (criteria.get("reasons") or []):
+            if reason and reason not in self.reasons:
+                self.reasons.append(str(reason))
+        self._refresh_reasons()
         self._update_limits_label()
         self.btn_limits.Enable(scope is None)
         self._update_scope_total()

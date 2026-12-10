@@ -3,7 +3,7 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
-Current version: **1.4.1**
+Current version: **1.5.0**
 
 ## Features
 
@@ -43,6 +43,14 @@ Current version: **1.4.1**
   minimum amount, mark bills as collected (PAID) or pending (UNPAID), see
   recovered and pending amounts, save the calculation in SQLite and export it
   to Excel.
+- **Optional remission reasons**: create reusable reasons and assign them to
+  individual bills. Reasons are saved in SQLite, included in saved remission
+  criteria and can be exported.
+- **Urdu name translation**: fully offline dictionary/transliteration mode, or
+  an optional online mode using the free Google preset or your own URL/API
+  (with `{text}`, `{api_key}` and an optional JSON response path). The app warns
+  that machine translation may be wrong, lets you edit the Urdu text and apply
+  it to the bills.
 - Progress indicator shown during every export.
 - All data is stored locally in `data/abiana_bills.sqlite3` next to the app.
 
@@ -99,18 +107,22 @@ core/                   headless business logic (no wx imports)
   remission.py          approximate remission subset selection + Mouza limits
   numbers.py            numeric / area parsing helpers
   fonts.py              installed Windows font discovery
+  urdu_translator.py    offline transliteration + optional online API
+  settings.py           portable JSON settings
   paths.py              portable resource/data paths
   version.py            application name and version
 ui/                     wxPython views
   main_frame.py         main window
   mouza_dialog.py       per-file Mouza name editor + year/season
   bill_dialog.py        bill preview / print dialog
-  remission_dialog.py   remission calculator + save/load + exports
+  remission_dialog.py   remission calculator + reasons + save/load + exports
   mouza_limits_dialog.py per-Mouza remission caps editor
   saved_remission_dialog.py saved remission browser
   pdf_options_dialog.py custom PDF columns, headings and fonts
   pdf_preview_dialog.py PDF preview for any PDF
   recovery_dialog.py    recovery calculator + saved calculations
+  translation_dialog.py Urdu name translation workspace
+  translation_settings_dialog.py offline/online API settings
   manual_dialog.py      searchable in-app user guide
   progress.py           percentage export progress window
   scroll_guard.py       touchpad inertia guard

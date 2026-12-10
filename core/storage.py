@@ -15,11 +15,12 @@ from core.paths import portable_data_dir
 _EDITABLE_COLUMNS = {
     "psid", "khata", "name", "father", "amount", "late", "area",
     "mouza", "year", "season", "status", "pdf_path", "page_number",
+    "reason", "name_urdu", "father_urdu",
 }
 
 _BILL_COLUMNS = (
     "id, psid, khata, name, father, amount, late, area, mouza, year, season, "
-    "status, pdf_path, page_number, updated_at"
+    "status, pdf_path, page_number, updated_at, reason, name_urdu, father_urdu"
 )
 
 
@@ -54,7 +55,10 @@ class BillRepository:
                     status TEXT NOT NULL DEFAULT 'UNPAID',
                     pdf_path TEXT NOT NULL DEFAULT '',
                     page_number INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    name_urdu TEXT NOT NULL DEFAULT '',
+                    father_urdu TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
@@ -65,6 +69,12 @@ class BillRepository:
                 self._conn.execute("ALTER TABLE bills ADD COLUMN year TEXT NOT NULL DEFAULT ''")
             if "season" not in existing:
                 self._conn.execute("ALTER TABLE bills ADD COLUMN season TEXT NOT NULL DEFAULT ''")
+            if "reason" not in existing:
+                self._conn.execute("ALTER TABLE bills ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
+            if "name_urdu" not in existing:
+                self._conn.execute("ALTER TABLE bills ADD COLUMN name_urdu TEXT NOT NULL DEFAULT ''")
+            if "father_urdu" not in existing:
+                self._conn.execute("ALTER TABLE bills ADD COLUMN father_urdu TEXT NOT NULL DEFAULT ''")
 
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_bills_mouza ON bills(mouza)")
             self._conn.execute("CREATE INDEX IF NOT EXISTS idx_bills_psid ON bills(psid)")
@@ -99,6 +109,14 @@ class BillRepository:
                 )
                 """
             )
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS remission_reasons (
+                    name TEXT PRIMARY KEY,
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
             self._conn.commit()
 
     # ------------------------------------------------------------------
@@ -119,13 +137,14 @@ class BillRepository:
         with self._lock:
             self._conn.executemany(
                 """
-                INSERT INTO bills (id, psid, khata, name, father, amount, late, area, mouza, year, season, status, pdf_path, page_number, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO bills (id, psid, khata, name, father, amount, late, area, mouza, year, season, status, pdf_path, page_number, updated_at, reason, name_urdu, father_urdu)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     psid=excluded.psid, khata=excluded.khata, name=excluded.name, father=excluded.father,
                     amount=excluded.amount, late=excluded.late, area=excluded.area, mouza=excluded.mouza,
                     year=excluded.year, season=excluded.season, status=excluded.status,
-                    pdf_path=excluded.pdf_path, page_number=excluded.page_number, updated_at=excluded.updated_at
+                    pdf_path=excluded.pdf_path, page_number=excluded.page_number, updated_at=excluded.updated_at,
+                    reason=excluded.reason, name_urdu=excluded.name_urdu, father_urdu=excluded.father_urdu
                 """,
                 rows,
             )
@@ -296,6 +315,40 @@ class BillRepository:
         with self._lock:
             self._conn.execute("DELETE FROM saved_remissions WHERE id=?", (remission_id,))
             self._conn.commit()
+
+    # ------------------------------------------------------------------
+    # Remission reasons
+    # ------------------------------------------------------------------
+    def load_reasons(self) -> list[str]:
+        with self._lock:
+            cursor = self._conn.execute("SELECT name FROM remission_reasons ORDER BY name COLLATE NOCASE")
+            return [row[0] for row in cursor.fetchall()]
+
+    def add_reason(self, name: str) -> None:
+        value = str(name or "").strip()
+        if not value:
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT OR IGNORE INTO remission_reasons (name, created_at) VALUES (?, ?)",
+                (value, utc_now_iso()),
+            )
+            self._conn.commit()
+
+    def delete_reason(self, name: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM remission_reasons WHERE name=?", (str(name or ""),))
+            self._conn.commit()
+
+    def set_reason_many(self, bill_ids: Iterable[str], reason: str) -> int:
+        updated_at = utc_now_iso()
+        rows = [(str(reason or ""), updated_at, str(bill_id)) for bill_id in bill_ids]
+        if not rows:
+            return 0
+        with self._lock:
+            self._conn.executemany("UPDATE bills SET reason=?, updated_at=? WHERE id=?", rows)
+            self._conn.commit()
+        return len(rows)
 
     def close(self) -> None:
         with self._lock:

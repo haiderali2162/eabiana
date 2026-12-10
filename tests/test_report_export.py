@@ -18,8 +18,11 @@ def _bills() -> list[Bill]:
 
 def test_odf_export(tmp_path: Path) -> None:
     output = tmp_path / "remission.ods"
+    bills = _bills()
+    bills[0].reason = "Flood damage"
+    bills[0].name_urdu = "علی"
     progress: list[tuple[int, int]] = []
-    export_bills_to_odf(_bills(), output, sheet_name="Remission", progress=lambda c, t: progress.append((c, t)))
+    export_bills_to_odf(bills, output, sheet_name="Remission", progress=lambda c, t: progress.append((c, t)))
     assert progress[-1] == (2, 2)
     assert output.exists() and output.stat().st_size > 0
     with zipfile.ZipFile(output) as archive:
@@ -27,6 +30,9 @@ def test_odf_export(tmp_path: Path) -> None:
     assert "Mouza Name" in content
     assert "Alpha" in content
     assert "1500" in content
+    assert "Reason" in content
+    assert "Flood damage" in content
+    assert "علی" in content
 
 
 def test_pdf_export(tmp_path: Path) -> None:
@@ -135,3 +141,26 @@ def test_pdf_page_repeat_options_and_progress(tmp_path: Path) -> None:
     assert "Only First Page" in pages2[0]
     assert "Only First Page" not in pages2[1]
     assert "Mouza" in pages2[1]
+
+
+def test_pdf_export_reason_and_urdu_columns(tmp_path: Path) -> None:
+    output = tmp_path / "reason.pdf"
+    bills = _bills()
+    bills[0].reason = "Flood damage"
+    bills[0].name_urdu = "Ali Urdu"
+    options = PdfExportOptions(
+        column_keys=("sr", "name", "reason", "name_urdu"),
+        column_labels=("SR", "Name", "Reason", "Urdu Name"),
+        body_font="Arial",
+    )
+    export_bills_to_pdf(bills, output, options=options)
+
+    document = pymupdf.open(output)
+    try:
+        text = "\n".join(p.get_text() for p in document).replace("\xa0", " ")
+    finally:
+        document.close()
+    assert "Reason" in text
+    assert "Flood damage" in text
+    assert "Urdu Name" in text
+    assert "Ali Urdu" in text

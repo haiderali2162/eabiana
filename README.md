@@ -3,7 +3,7 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
-Current version: **1.5.0**
+Current version: **1.5.2**
 
 ## Features
 

@@ -16,6 +16,7 @@ from pathlib import Path
 
 import wx
 import wx.dataview as dv
+from wx.lib.scrolledpanel import ScrolledPanel
 
 from core.excel_export import export_bills_to_excel
 from core.models import Bill
@@ -64,7 +65,8 @@ class RemissionDialog(wx.Dialog):
         reason_pool.update(b.reason for b in self.bills if b.reason)
         self.reasons: list[str] = sorted(reason_pool, key=str.lower)
 
-        panel = wx.Panel(self)
+        panel = ScrolledPanel(self)
+        self.panel = panel
         root = wx.BoxSizer(wx.VERTICAL)
 
         # ----- Scope -----
@@ -197,7 +199,7 @@ class RemissionDialog(wx.Dialog):
         self.preview_label = wx.StaticText(panel, label="Preview: no calculation yet")
         root.Add(self.preview_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 10)
 
-        self.table = dv.DataViewListCtrl(panel, style=dv.DV_ROW_LINES | dv.DV_VERT_RULES)
+        self.table = dv.DataViewListCtrl(panel, style=dv.DV_ROW_LINES | dv.DV_VERT_RULES | dv.DV_MULTIPLE)
         self.table.AppendTextColumn("SR", width=60)
         self.table.AppendTextColumn("Mouza", width=170)
         self.table.AppendTextColumn("Consumer Name", width=220)
@@ -205,6 +207,7 @@ class RemissionDialog(wx.Dialog):
         self.table.AppendTextColumn("Khata", width=100)
         self.table.AppendTextColumn("Amount", width=120)
         self.table.AppendTextColumn("Reason", width=160)
+        self.table.SetMinSize((-1, 240))
         root.Add(self.table, 1, wx.EXPAND | wx.ALL, 8)
 
         # ----- Export buttons -----
@@ -223,6 +226,7 @@ class RemissionDialog(wx.Dialog):
         root.Add(export_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
 
         panel.SetSizer(root)
+        panel.SetupScrolling(scroll_x=False, scroll_y=True)
         outer = wx.BoxSizer(wx.VERTICAL)
         outer.Add(panel, 1, wx.EXPAND)
         self.SetSizer(outer)
@@ -246,6 +250,11 @@ class RemissionDialog(wx.Dialog):
         self._refresh_reasons()
 
     # ------------------------------------------------------------------
+    def _relayout_scrolled(self) -> None:
+        panel = getattr(self, "panel", None)
+        if panel is not None:
+            wx.CallAfter(panel.SetupScrolling, scroll_x=False, scroll_y=True, scrollToTop=False)
+
     def _refresh_reasons(self) -> None:
         self.reasons = sorted(set(r for r in self.reasons if r), key=str.lower)
         self.reasons_list.Set(self.reasons)
@@ -256,6 +265,7 @@ class RemissionDialog(wx.Dialog):
         self.btn_delete_reason.Enable(has_reasons)
         self.btn_assign_reason.Enable(has_reasons)
         self.btn_clear_reason.Enable(has_reasons)
+        self._relayout_scrolled()
 
     def _on_add_reason(self, event: wx.CommandEvent) -> None:
         value = self.new_reason_ctrl.GetValue().strip()

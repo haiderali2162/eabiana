@@ -51,13 +51,25 @@ MANUAL_SECTIONS: list[tuple[str, str]] = [
     _section("Bills Table", """
         <h3>Filters</h3>
         <ul>
-            <li><b>Search</b> - matches name, father name, Mouza, PSID, Khata, area and amounts.</li>
+            <li><b>Search</b> - matches name, father name, Urdu name, Mouza, PSID, Khata, area and amounts.</li>
             <li><b>Min Amt</b> - hides bills with an amount below the entered value. Leave it empty to show all.</li>
             <li><b>Mouza</b> - shows one Mouza or all Mouzas.</li>
         </ul>
         <h3>Editing</h3>
-        <p>Click a cell (Mouza, Name, Father, PSID, Khata, Within Due, After Due, Area) and type the new value.
+        <p>Click a cell (Mouza, Name, Father, PSID, Khata, Within Due, After Due, Area, Urdu Name) and type the new value.
         Press <b>Enter</b> or click elsewhere to save it to the local database.</p>
+        <h3>Urdu names</h3>
+        <ul>
+            <li>The <b>اردو نام / Urdu Names</b> toggle button shows or hides the
+                <b>Consumer Name (Urdu)</b> and <b>Father Name (Urdu)</b> columns.</li>
+            <li>Saved translations appear automatically after you return from
+                Tools -&gt; Translate Names to Urdu. You can also fix an Urdu cell directly in the table.</li>
+            <li>Your choice is remembered the next time the app starts.</li>
+        </ul>
+        <h3>Showing / hiding columns</h3>
+        <p>Press <b>⚙ Hide/Show Columns...</b> above the table. Tick the columns you want and press OK.
+        Use <b>Show All</b> to bring everything back. The SR column is always visible, and your selection
+        is saved in <b>data\\settings.json</b>.</p>
         <h3>Actions</h3>
         <ul>
             <li><b>View / Print Bill</b> - previews the selected bill and offers printing.</li>

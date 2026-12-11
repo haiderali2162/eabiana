@@ -3,7 +3,7 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
-Current version: **1.6.2**
+Current version: **1.7.0**
 
 ## Features
 
@@ -18,6 +18,11 @@ Current version: **1.6.2**
   and Area from every page.
 - Search, Mouza filter, minimum-amount filter, sortable columns and editable table cells.
 - Live dashboard: total bills, duplicate PSIDs and total collection.
+- **Urdu names on the dashboard**: the saved Urdu consumer/father names appear
+  in the main bills table. A toggle button shows or hides them, and the choice
+  is remembered between sessions.
+- **Column visibility**: a `Hide/Show Columns...` button lets you hide any
+  dashboard column; the selection is saved in `data/settings.json`.
 - **Excel export always contains a `Mouza Name` column.**
 - View / print a consumer bill.
 - **Remission Calculator**: calculate remission for one Mouza or all saved
@@ -117,6 +122,7 @@ core/                   headless business logic (no wx imports)
   version.py            application name and version
 ui/                     wxPython views
   main_frame.py         main window
+  columns_dialog.py     dashboard column visibility chooser
   mouza_dialog.py       per-file Mouza name editor + year/season
   bill_dialog.py        bill preview / print dialog
   remission_dialog.py   remission calculator + reasons + save/load + exports

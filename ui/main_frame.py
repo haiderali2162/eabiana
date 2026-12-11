@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -18,9 +19,11 @@ from core.models import Bill, utc_now_iso
 from core.numbers import area_to_marlas, to_float
 from core.paths import exports_dir
 from core.pdf_extractor import PdfExtractionService
+from core.settings import load_settings, save_settings
 from core.storage import BillRepository
 from core.version import APP_TITLE, APP_VERSION
 from ui.bill_dialog import BillDialog
+from ui.columns_dialog import ColumnsDialog
 from ui.mouza_dialog import MouzaDialog
 from ui.manual_dialog import ManualDialog
 from ui.pdf_preview_dialog import PdfPreviewDialog
@@ -31,7 +34,35 @@ from ui.scroll_guard import install_scroll_guard
 from ui.translation_dialog import TranslationDialog
 
 
-_COLUMN_FIELDS = ["__sr__", "mouza", "name", "father", "psid", "khata", "amount", "late", "area", "status"]
+@dataclass(frozen=True)
+class ColumnSpec:
+    """One dashboard column and the bill field it displays."""
+
+    key: str
+    label: str
+    width: int
+    editable: bool = True
+
+
+_COLUMNS: tuple[ColumnSpec, ...] = (
+    ColumnSpec("__sr__", "SR", 50, editable=False),
+    ColumnSpec("mouza", "Mouza Name", 150),
+    ColumnSpec("name", "Consumer Name", 190),
+    ColumnSpec("name_urdu", "Consumer Name (Urdu)", 190),
+    ColumnSpec("father", "Father Name", 190),
+    ColumnSpec("father_urdu", "Father Name (Urdu)", 190),
+    ColumnSpec("psid", "PSID Number", 170),
+    ColumnSpec("khata", "Khata No", 90),
+    ColumnSpec("amount", "Within Due", 110),
+    ColumnSpec("late", "After Due", 110),
+    ColumnSpec("area", "Area", 120),
+    ColumnSpec("status", "Status", 90, editable=False),
+)
+
+_URDU_KEYS = {"name_urdu", "father_urdu"}
+_HIDEABLE_COLUMNS: tuple[ColumnSpec, ...] = tuple(
+    spec for spec in _COLUMNS if spec.key not in _URDU_KEYS and spec.key != "__sr__"
+)
 
 
 class MainFrame(wx.Frame):
@@ -50,6 +81,10 @@ class MainFrame(wx.Frame):
         self._cancel = threading.Event()
         self._closed = False
         self._last_pdf_dir = str(Path.home())
+        self._active_fields: list[ColumnSpec] = []
+        self._show_urdu = True
+        self._hidden_columns: set[str] = set()
+        self._load_dashboard_settings()
 
         self._build_ui()
         self._bind_events()
@@ -98,23 +133,22 @@ class MainFrame(wx.Frame):
         self.stat_amount = self._add_stat(stats, stats_box, "Total Collection (Within Due)", "PKR 0")
         root.Add(stats, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
 
+        view_bar = wx.BoxSizer(wx.HORIZONTAL)
+        view_bar.Add(wx.StaticText(panel, label="Table View:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.btn_urdu = wx.ToggleButton(panel, label="Urdu Names")
+        self.btn_urdu.SetValue(self._show_urdu)
+        self.btn_urdu.SetToolTip("Show or hide the Urdu name columns on the dashboard.")
+        view_bar.Add(self.btn_urdu, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 6)
+        self.btn_columns = wx.Button(panel, label="⚙ Hide/Show Columns...")
+        self.btn_columns.SetToolTip("Choose which dashboard columns are visible.")
+        view_bar.Add(self.btn_columns, 0, wx.ALIGN_CENTER_VERTICAL)
+        root.Add(view_bar, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.TOP, 8)
+
         self.table = dv.DataViewListCtrl(
             panel,
             style=dv.DV_ROW_LINES | dv.DV_VERT_RULES | dv.DV_MULTIPLE,
         )
-        self.table.AppendTextColumn("SR", width=50)
-        for label, width in (
-            ("Mouza Name", 150),
-            ("Consumer Name", 190),
-            ("Father Name", 190),
-            ("PSID Number", 170),
-            ("Khata No", 90),
-            ("Within Due", 110),
-            ("After Due", 110),
-            ("Area", 120),
-        ):
-            self.table.AppendTextColumn(label, width=width, mode=dv.DATAVIEW_CELL_EDITABLE)
-        self.table.AppendTextColumn("Status", width=90)
+        self._build_table_columns()
         root.Add(self.table, 1, wx.EXPAND | wx.ALL, 8)
 
         actions = wx.BoxSizer(wx.HORIZONTAL)
@@ -216,6 +250,8 @@ class MainFrame(wx.Frame):
         self.btn_remission.Bind(wx.EVT_BUTTON, self._on_remission)
         self.btn_recovery.Bind(wx.EVT_BUTTON, self._on_recovery)
         self.btn_dedupe.Bind(wx.EVT_BUTTON, self._on_remove_duplicates)
+        self.btn_urdu.Bind(wx.EVT_TOGGLEBUTTON, self._on_toggle_urdu)
+        self.btn_columns.Bind(wx.EVT_BUTTON, self._on_choose_columns)
 
         self.search_ctrl.Bind(wx.EVT_TEXT, lambda e: self._apply_filters())
         self.min_amount_ctrl.Bind(wx.EVT_TEXT, lambda e: self._apply_filters())
@@ -265,8 +301,8 @@ class MainFrame(wx.Frame):
         if term:
             def matches(bill: Bill) -> bool:
                 haystack = (
-                    bill.mouza, bill.name, bill.father, bill.psid,
-                    bill.khata, bill.area, bill.amount, bill.late,
+                    bill.mouza, bill.name, bill.name_urdu, bill.father, bill.father_urdu,
+                    bill.psid, bill.khata, bill.area, bill.amount, bill.late,
                 )
                 return any(term in str(value or "").lower() for value in haystack)
 
@@ -298,23 +334,104 @@ class MainFrame(wx.Frame):
             return area_to_marlas(bill.area)
         return str(getattr(bill, field, "") or "").lower()
 
+    # ------------------------------------------------------------------
+    # Dashboard columns / settings
+    # ------------------------------------------------------------------
+    def _load_dashboard_settings(self) -> None:
+        data = load_settings().get("dashboard")
+        if not isinstance(data, dict):
+            return
+        hidden = data.get("hidden_columns")
+        if isinstance(hidden, list):
+            allowed = {spec.key for spec in _HIDEABLE_COLUMNS}
+            self._hidden_columns = {str(key) for key in hidden if str(key) in allowed}
+        self._show_urdu = bool(data.get("show_urdu", True))
+        if len(self._hidden_columns) >= len(_HIDEABLE_COLUMNS):
+            self._hidden_columns.clear()
+
+    def _save_dashboard_settings(self) -> None:
+        settings = load_settings()
+        dashboard = settings.get("dashboard")
+        if not isinstance(dashboard, dict):
+            dashboard = {}
+        dashboard["hidden_columns"] = sorted(self._hidden_columns)
+        dashboard["show_urdu"] = bool(self._show_urdu)
+        settings["dashboard"] = dashboard
+        try:
+            save_settings(settings)
+        except Exception:
+            pass
+
+    def _visible_columns(self) -> list[ColumnSpec]:
+        columns: list[ColumnSpec] = []
+        for spec in _COLUMNS:
+            if spec.key in _URDU_KEYS and not self._show_urdu:
+                continue
+            if spec.key in self._hidden_columns:
+                continue
+            columns.append(spec)
+        return columns
+
+    def _build_table_columns(self) -> None:
+        self.table.Freeze()
+        try:
+            self.table.DeleteAllItems()
+            self.table.ClearColumns()
+            self._active_fields = self._visible_columns()
+            for spec in self._active_fields:
+                self.table.AppendTextColumn(
+                    spec.label,
+                    width=spec.width,
+                    mode=dv.DATAVIEW_CELL_EDITABLE if spec.editable else dv.DATAVIEW_CELL_INERT,
+                )
+        finally:
+            self.table.Thaw()
+
+    def _rebuild_table(self) -> None:
+        self._build_table_columns()
+        self._populate_table()
+
+    def _on_toggle_urdu(self, event: wx.CommandEvent) -> None:
+        self._show_urdu = self.btn_urdu.GetValue()
+        if self._show_urdu:
+            self._hidden_columns -= _URDU_KEYS
+        self._save_dashboard_settings()
+        self._rebuild_table()
+        self.status_text.SetLabel(
+            "Urdu name columns shown." if self._show_urdu else "Urdu name columns hidden."
+        )
+
+    def _on_choose_columns(self, event: wx.CommandEvent) -> None:
+        dialog = ColumnsDialog(
+            self,
+            [(spec.key, spec.label) for spec in _HIDEABLE_COLUMNS],
+            self._hidden_columns,
+        )
+        try:
+            if dialog.ShowModal() == wx.ID_OK:
+                self._hidden_columns = dialog.hidden_columns()
+                self._save_dashboard_settings()
+                self._rebuild_table()
+                self.status_text.SetLabel("Dashboard columns updated.")
+        finally:
+            dialog.Destroy()
+
     def _populate_table(self) -> None:
         self.table.Freeze()
         try:
             self.table.DeleteAllItems()
             for index, bill in enumerate(self.view_bills, start=1):
-                self.table.AppendItem([
-                    str(index),
-                    bill.mouza or "",
-                    bill.name or "",
-                    bill.father or "",
-                    bill.psid or "",
-                    bill.khata or "",
-                    bill.amount or "0",
-                    bill.late or "0",
-                    bill.area or "",
-                    bill.status or "UNPAID",
-                ])
+                values: list[str] = []
+                for spec in self._active_fields:
+                    if spec.key == "__sr__":
+                        values.append(str(index))
+                    elif spec.key == "status":
+                        values.append(bill.status or "UNPAID")
+                    elif spec.key in ("amount", "late"):
+                        values.append(getattr(bill, spec.key) or "0")
+                    else:
+                        values.append(str(getattr(bill, spec.key, "") or ""))
+                self.table.AppendItem(values)
         finally:
             self.table.Thaw()
 
@@ -349,28 +466,28 @@ class MainFrame(wx.Frame):
             return
         row = self.table.ItemToRow(item)
         column = event.GetColumn()
-        if row == wx.NOT_FOUND or not (0 <= column < len(_COLUMN_FIELDS)):
+        if row == wx.NOT_FOUND or not (0 <= column < len(self._active_fields)):
             return
-        field = _COLUMN_FIELDS[column]
-        if field == "__sr__" or row >= len(self.view_bills):
+        spec = self._active_fields[column]
+        if spec.key == "__sr__" or not spec.editable or row >= len(self.view_bills):
             return
 
         bill = self.view_bills[row]
         value = self.table.GetTextValue(row, column)
-        setattr(bill, field, value)
+        setattr(bill, spec.key, value)
         bill.updated_at = utc_now_iso()
-        self.repo.update_field(bill.id, field, value)
+        self.repo.update_field(bill.id, spec.key, value)
 
-        if field == "mouza":
+        if spec.key == "mouza":
             wx.CallAfter(self._refresh_all)
         else:
             wx.CallAfter(self._update_stats)
 
     def _on_header_click(self, event: dv.DataViewEvent) -> None:
         column = event.GetColumn()
-        if not (0 <= column < len(_COLUMN_FIELDS)):
+        if not (0 <= column < len(self._active_fields)):
             return
-        field = _COLUMN_FIELDS[column]
+        field = self._active_fields[column].key
         if field == "__sr__":
             return
         if self._sort_field == field:

@@ -112,6 +112,13 @@ MANUAL_SECTIONS: list[tuple[str, str]] = [
             <li>Select one or more bills in the preview table, choose a reason and press
                 <b>Assign to Selected Bills</b>.</li>
             <li><b>Clear Reason</b> removes the reason from the selected bills.</li>
+            <li><b>Auto-Assign Reasons...</b> fills reasons automatically for the selected remission bills:
+                <ul>
+                    <li><b>Random</b> tab - give every bill its own random reason, give random reasons to a
+                        random number/percentage of bills, or pick one random reason for all bills.</li>
+                    <li><b>By Amount Criteria</b> tab - add rules that assign a reason when a bill's amount
+                        falls within a minimum/maximum range (first matching rule wins).</li>
+                </ul></li>
             <li>The reason is stored with the bill in SQLite, included in saved remission criteria and
                 can be exported (select the <b>Reason</b> column in the PDF options; Excel/ODF add it
                 automatically when a reason exists).</li>

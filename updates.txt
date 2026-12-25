@@ -1,0 +1,5 @@
+improvements to make:
+	1. urdu translated names are not being displayed on the main dashboard which shows the bills list on app luanch. add the urdu translated updated names there.
+	2. add a toggle button to show/hide urdu names on the main dashboard.
+	3. also allow user to hide any columns of the dashboard.
+	

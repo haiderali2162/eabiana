@@ -3,7 +3,7 @@
 Native desktop port of the Abiana Pro PDF extractor. It runs completely
 offline: no login, no Firebase, no internet connection.
 
-Current version: **1.7.0**
+Current version: **1.8.0**
 
 ## Features
 
@@ -49,7 +49,9 @@ Current version: **1.7.0**
   recovered and pending amounts, save the calculation in SQLite and export it
   to Excel.
 - **Optional remission reasons**: create reusable reasons and assign them to
-  individual bills. Reasons are saved in SQLite, included in saved remission
+  individual bills, or auto-assign them to selected remission bills - randomly
+  (per bill, to a random count/percentage, or one random reason for all) or by
+  amount-range rules. Reasons are saved in SQLite, included in saved remission
   criteria and can be exported.
 - **Urdu name translation**: fully offline dictionary/transliteration mode, or
   an optional online mode using the free Google preset or your own URL/API

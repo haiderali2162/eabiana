@@ -23,12 +23,19 @@ from core.models import Bill
 from core.numbers import to_float
 from core.paths import exports_dir
 from core.remission import MouzaLimit, RemissionResult, calculate_remission
+from core.reason_assignment import (
+    ReasonRule,
+    apply_one_random_reason,
+    apply_random_reasons,
+    apply_reason_rules,
+)
 from core.report_export import PdfExportOptions, export_bills_to_odf, export_bills_to_pdf
 from core.storage import BillRepository
 from ui.mouza_limits_dialog import MouzaLimitsDialog
 from ui.pdf_options_dialog import PdfOptionsDialog
 from ui.pdf_preview_dialog import PdfPreviewDialog
 from ui.progress import run_with_progress
+from ui.reason_assignment_dialog import ReasonAssignmentDialog
 from ui.saved_remission_dialog import SavedRemissionDialog
 
 _PREVIEW_LIMIT = 2000
@@ -60,6 +67,7 @@ class RemissionDialog(wx.Dialog):
         self.repo = repository
         self.result: RemissionResult | None = None
         self.mouza_limits: dict[str, MouzaLimit] = {}
+        self.reason_rules: list[ReasonRule] = []
         self._mouza_values: list[str | None] = [None]
         reason_pool: set[str] = set(self.repo.load_reasons()) if self.repo is not None else set()
         reason_pool.update(b.reason for b in self.bills if b.reason)
@@ -165,8 +173,14 @@ class RemissionDialog(wx.Dialog):
         assign_row.Add(self.btn_assign_reason, 0, wx.RIGHT, 4)
         assign_row.Add(self.btn_clear_reason, 0)
         reason_actions.Add(assign_row, 0)
+
+        self.btn_auto_reason = wx.Button(reasons_box, label="Auto-Assign Reasons...")
+        reason_actions.Add(self.btn_auto_reason, 0, wx.TOP, 6)
         reason_body.Add(reason_actions, 1)
         reasons_sizer.Add(reason_body, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+
+        self.reason_status_label = wx.StaticText(reasons_box, label="")
+        reasons_sizer.Add(self.reason_status_label, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
         root.Add(reasons_sizer, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
 
         # ----- Summary -----
@@ -242,6 +256,7 @@ class RemissionDialog(wx.Dialog):
         self.btn_delete_reason.Bind(wx.EVT_BUTTON, self._on_delete_reason)
         self.btn_assign_reason.Bind(wx.EVT_BUTTON, self._on_assign_reason)
         self.btn_clear_reason.Bind(wx.EVT_BUTTON, self._on_clear_reason)
+        self.btn_auto_reason.Bind(wx.EVT_BUTTON, self._on_auto_assign_reasons)
         self.btn_excel.Bind(wx.EVT_BUTTON, self._on_export_excel)
         self.btn_odf.Bind(wx.EVT_BUTTON, self._on_export_odf)
         self.btn_pdf.Bind(wx.EVT_BUTTON, self._on_export_pdf)
@@ -265,6 +280,7 @@ class RemissionDialog(wx.Dialog):
         self.btn_delete_reason.Enable(has_reasons)
         self.btn_assign_reason.Enable(has_reasons)
         self.btn_clear_reason.Enable(has_reasons)
+        self.btn_auto_reason.Enable(has_reasons)
         self._relayout_scrolled()
 
     def _on_add_reason(self, event: wx.CommandEvent) -> None:
@@ -303,6 +319,22 @@ class RemissionDialog(wx.Dialog):
         rows = sorted(self.table.ItemToRow(item) for item in self.table.GetSelections())
         return [row for row in rows if 0 <= row < len(self.result.selected)] if self.result else []
 
+    def _save_reasons_to_repo(self, bills: list[Bill]) -> None:
+        if self.repo is None or not bills:
+            return
+        grouped: dict[str, list[str]] = {}
+        for bill in bills:
+            grouped.setdefault(bill.reason or "", []).append(bill.id)
+        for reason, ids in grouped.items():
+            self.repo.set_reason_many(ids, reason)
+
+    def _refresh_preview_reasons(self) -> None:
+        if not self.result:
+            return
+        preview = self.result.selected[:_PREVIEW_LIMIT]
+        for row, bill in enumerate(preview):
+            self.table.SetTextValue(bill.reason or "", row, 6)
+
     def _on_assign_reason(self, event: wx.CommandEvent) -> None:
         reason = self.reason_choice.GetStringSelection()
         if not reason:
@@ -314,10 +346,10 @@ class RemissionDialog(wx.Dialog):
         targets = [self.result.selected[row] for row in rows]
         for bill in targets:
             bill.reason = reason
-        if self.repo is not None:
-            self.repo.set_reason_many([b.id for b in targets], reason)
+        self._save_reasons_to_repo(targets)
         for row in rows:
             self.table.SetTextValue(reason, row, 6)
+        self.reason_status_label.SetLabel(f"Assigned '{reason}' to {len(targets):,} bill(s)")
 
     def _on_clear_reason(self, event: wx.CommandEvent) -> None:
         rows = self._reason_target_rows()
@@ -327,10 +359,61 @@ class RemissionDialog(wx.Dialog):
         targets = [self.result.selected[row] for row in rows]
         for bill in targets:
             bill.reason = ""
-        if self.repo is not None:
-            self.repo.set_reason_many([b.id for b in targets], "")
+        self._save_reasons_to_repo(targets)
         for row in rows:
             self.table.SetTextValue("", row, 6)
+        self.reason_status_label.SetLabel(f"Cleared reason from {len(targets):,} bill(s)")
+
+    def _on_auto_assign_reasons(self, event: wx.CommandEvent) -> None:
+        if not self.reasons:
+            wx.MessageBox("Add at least one reason first.", "Auto-Assign Reasons", wx.OK | wx.ICON_INFORMATION, parent=self)
+            return
+        if not self.result or not self.result.selected:
+            wx.MessageBox(
+                "Calculate a remission first so there are selected bills to assign reasons to.",
+                "Auto-Assign Reasons",
+                wx.OK | wx.ICON_INFORMATION,
+                parent=self,
+            )
+            return
+
+        selected = self.result.selected
+        dialog = ReasonAssignmentDialog(self, self.reasons, len(selected), self.reason_rules)
+        try:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            mode = dialog.get_mode()
+            rules = dialog.get_rules()
+            count = dialog.get_count()
+            percent = dialog.get_percent()
+        finally:
+            dialog.Destroy()
+
+        changed: list[Bill] = []
+        status = ""
+        try:
+            if mode == ReasonAssignmentDialog.MODE_RULES:
+                self.reason_rules = rules
+                changed = apply_reason_rules(selected, rules)
+                status = f"Applied amount rules to {len(changed):,} bill(s)"
+            elif mode == ReasonAssignmentDialog.MODE_RANDOM_ONE:
+                reason = apply_one_random_reason(selected, self.reasons)
+                changed = list(selected) if reason else []
+                status = f"Applied '{reason}' to {len(changed):,} bill(s)"
+            elif mode == ReasonAssignmentDialog.MODE_RANDOM_SUBSET:
+                changed = apply_random_reasons(selected, self.reasons, count=count, percent=percent)
+                status = f"Applied random reasons to {len(changed):,} of {len(selected):,} bill(s)"
+            else:
+                changed = apply_random_reasons(selected, self.reasons)
+                status = f"Applied random reasons to {len(changed):,} bill(s)"
+        except ValueError as exc:
+            wx.MessageBox(str(exc), "Auto-Assign Reasons", wx.OK | wx.ICON_WARNING, parent=self)
+            return
+
+        self._save_reasons_to_repo(changed)
+        self._refresh_preview_reasons()
+        self.reason_status_label.SetLabel(status)
+        self.panel.Layout()
 
     # ------------------------------------------------------------------
     def _refresh_scope_choices(self) -> None:
@@ -403,6 +486,7 @@ class RemissionDialog(wx.Dialog):
         self.result = None
         self.table.DeleteAllItems()
         self.preview_label.SetLabel("Preview: no calculation yet")
+        self.reason_status_label.SetLabel("")
         for label in self.summary_labels.values():
             label.SetLabel("—")
         for button in (self.btn_excel, self.btn_odf, self.btn_pdf):
@@ -441,6 +525,7 @@ class RemissionDialog(wx.Dialog):
         self._show_result(self.result)
 
     def _show_result(self, result: RemissionResult) -> None:
+        self.reason_status_label.SetLabel("")
         self.summary_labels["target_amount"].SetLabel(f"PKR {result.target_amount:,.0f}")
         self.summary_labels["target_count"].SetLabel(f"{result.target_count:,}")
         self.summary_labels["selected"].SetLabel(f"{result.selected_count:,}")
@@ -487,6 +572,7 @@ class RemissionDialog(wx.Dialog):
             "count_percent": self.count_pct_ctrl.GetValue().strip(),
             "mouza_limits": {mouza: limit.to_dict() for mouza, limit in self.mouza_limits.items()},
             "reasons": list(self.reasons),
+            "reason_rules": [rule.to_dict() for rule in self.reason_rules],
         }
 
     def _on_save(self, event: wx.CommandEvent) -> None:
@@ -556,6 +642,11 @@ class RemissionDialog(wx.Dialog):
         for reason in (criteria.get("reasons") or []):
             if reason and reason not in self.reasons:
                 self.reasons.append(str(reason))
+        self.reason_rules = [
+            ReasonRule.from_dict(data)
+            for data in (criteria.get("reason_rules") or [])
+            if isinstance(data, dict)
+        ]
         self._refresh_reasons()
         self._update_limits_label()
         self.btn_limits.Enable(scope is None)
